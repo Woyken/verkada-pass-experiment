@@ -62,33 +62,35 @@ class NearbyBeaconTest {
     )
 
     @Test
-    fun buildingSectionsGroupByBuildingAndFloorWithFavoritesFirstByName() {
+    fun starredLocationMovesToTopAndFavoriteDoorsSortFirstInFloor() {
         val sections = buildBuildingSections(
             doors = doors,
-            favoriteIds = setOf("bravo"),
+            favoriteIds = setOf("zeta"),
             nearbyGroups = emptyList(),
         )
-        assertEquals(listOf("Alpha House", "Beta House"), sections.map { it.buildingName })
+        // Beta House has a starred door, so it moves above alphabetical order.
+        assertEquals(listOf("Beta House", "Alpha House"), sections.map { it.buildingName })
+        // Within Beta House, the starred floor sorts first.
         assertEquals(
-            listOf("Floor 2"),
+            listOf("Floor 3", "Floor 1"),
             sections[0].floors.map { it.floorName },
         )
-        // Favorite first, then alphabetical inside the floor.
+        // Within the floor, the favorite door sorts first then alphabetical.
         assertEquals(
-            listOf("bravo", "alpha"),
+            listOf("zeta", "echo"),
             sections[0].floors[0].doors.map { it.accessPointId },
         )
         assertEquals(
-            listOf("Floor 1", "Floor 3"),
+            listOf("charlie", "delta"),
+            sections[0].floors[1].doors.map { it.accessPointId },
+        )
+        assertEquals(
+            listOf("Floor 2"),
             sections[1].floors.map { it.floorName },
         )
         assertEquals(
-            listOf("charlie", "delta"),
+            listOf("alpha", "bravo"),
             sections[1].floors[0].doors.map { it.accessPointId },
-        )
-        assertEquals(
-            listOf("echo", "zeta"),
-            sections[1].floors[1].doors.map { it.accessPointId },
         )
     }
 
@@ -110,6 +112,20 @@ class NearbyBeaconTest {
         )
         assertEquals(
             listOf("Floor 2"),
+            sections[1].floors.map { it.floorName },
+        )
+    }
+
+    @Test
+    fun visitedSectionComesBeforeStarredUnvisitedSection() {
+        val sections = buildBuildingSections(
+            doors = doors,
+            favoriteIds = setOf("zeta"),
+            nearbyGroups = listOf(listOf("alpha")),
+        )
+        assertEquals(listOf("Alpha House", "Beta House"), sections.map { it.buildingName })
+        assertEquals(
+            listOf("Floor 3", "Floor 1"),
             sections[1].floors.map { it.floorName },
         )
     }

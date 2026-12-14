@@ -18,7 +18,7 @@ A clean third-party Android app (`verkada-pass-app/`) that reproduces the Verkad
 - Session persistence — skip login on next launch
 - Door list with one-tap unlock
 - **Hands-free BLE unlock** — hold the phone ~2 cm from the reader; the app advertises FD3A and serves the unlock GATT exchange in a background service
-- **Building & floor groups + nearby doors** — every door list groups doors under their building and floor (names from Verkada app-init); groups seen nearby move to the top in recency order, returning to a place moves it back, and a live nearby icon appears left of Unlock while that door's iBeacon is in range
+- **Building & floor groups + nearby doors** — every door list groups doors under their building and floor (names from Verkada app-init); visited groups move to the top in recency order, starred locations sort above unvisited ones, and a live nearby icon appears left of Unlock while that door's iBeacon is in range
 - **Home screen widget** — 1×1 widget per door, tap to unlock
 - **Quick Settings tiles** — up to 4 tiles, each assigned to a door
 

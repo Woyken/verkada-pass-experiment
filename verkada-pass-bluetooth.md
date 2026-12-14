@@ -390,9 +390,10 @@ group doors by building and floor. Names come from
 `floors` only; the rest of that response is ignored), with `floorId` as the
 stable key. The persistent history is ordered by recency per floor group:
 visiting a building/floor moves that section to the top; returning to an
-earlier place moves it back while the other groups stay below. Buildings and
-floors without visit history follow alphabetically; favorites sort first and
-then doors sort by name inside each floor. New beacon discoveries are debounced
+earlier place moves it back while the other groups stay below. A
+building/floor containing any starred door sorts next, above unvisited
+sections; remaining buildings and floors follow alphabetically. Favorite doors
+sort first and then doors sort by name inside each floor. New beacon discoveries are debounced
 (2.5 s) before updating the history, so BLE arrival order does not leak into the
 UI. The history persists across days and app restarts (cleared on logout/app
 data clear). It never triggers an unlock or HTTP call by itself.
