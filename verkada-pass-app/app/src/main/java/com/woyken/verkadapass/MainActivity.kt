@@ -53,11 +53,16 @@ class MainActivity : ComponentActivity() {
         val adapter = NfcAdapter.getDefaultAdapter(this) ?: return
         if (!enabled || !adapter.isEnabled) return
         try {
-            val cardEmulation = CardEmulation.getInstance(adapter)
-            cardEmulation.setPreferredService(
-                this,
-                ComponentName(this, VerkadaNfcService::class.java),
+            val component = ComponentName(this, VerkadaNfcService::class.java)
+            // The manifest declares the service disabled so the toggle can turn
+            // HCE off completely. Make sure it is on before preferring it.
+            packageManager.setComponentEnabledSetting(
+                component,
+                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                android.content.pm.PackageManager.DONT_KILL_APP,
             )
+            val cardEmulation = CardEmulation.getInstance(adapter)
+            cardEmulation.setPreferredService(this, component)
         } catch (_: Throwable) {
             // Some OEMs (notably Samsung builds) ignore this; the NFC card in
             // the UI explains how to disable the official app instead.
