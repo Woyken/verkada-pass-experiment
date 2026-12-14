@@ -91,10 +91,10 @@ fun DoorListScreen(
         }
     }
 
-    val sortedDoors = remember(state.doors, state.favoriteDoorIds, state.nearbyDoorIds) {
-        sortDoors(state.doors, state.favoriteDoorIds, state.nearbyDoorIds)
+    val sortedDoors = remember(state.doors, state.favoriteDoorIds, state.nearbyGroups) {
+        sortDoors(state.doors, state.favoriteDoorIds, state.nearbyGroups)
     }
-    val nearbyDoorIds = remember(state.nearbyDoorIds) { state.nearbyDoorIds.toSet() }
+    val liveNearbyDoorIds = state.liveNearbyDoorIds
 
     Scaffold(
         topBar = {
@@ -191,7 +191,7 @@ fun DoorListScreen(
                         DoorCard(
                             door = door,
                             isFavorite = door.accessPointId in state.favoriteDoorIds,
-                            isNearby = door.accessPointId in nearbyDoorIds,
+                            isNearby = door.accessPointId in liveNearbyDoorIds,
                             onToggleFavorite = { onToggleFavorite(door) },
                             isUnlocking = state.unlockingDoorId == door.accessPointId,
                             isUnlocked = state.unlockedDoorId == door.accessPointId,

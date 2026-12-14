@@ -381,11 +381,16 @@ Both `z2=true` (nearby) and `z2=false` (mobile) land in **the same case 4 handle
 - Both the regular list and the "Nearby Doors" section can be visible at the same time
 
 Implemented in `verkada-pass-app` as a foreground-only iBeacon scan (door list
-visible only): maps `readerPeripherals[].serialNumber` to `(major, minor)`,
-shows a nearby indicator left of Unlock, and pins matching doors below
-favorites for the local day. The group is name-sorted when the door list loads;
-new discoveries are debounced (2.5 s) and appended so existing rows do not
-reshuffle mid-tap. It never triggers an unlock or HTTP call by itself.
+visible only): maps `readerPeripherals[].serialNumber` to `(major, minor)` and
+shows a live nearby icon left of Unlock while the beacon is being seen.
+Seen doors are grouped by place (`floorId`, falling back to
+`accessControllerId`) and the persistent history is ordered by recency: visiting
+a place moves its group to the top (below favorites); returning to an earlier
+place moves it back to the top while the other groups stay below. Doors inside
+a group are sorted by name, and new discoveries are debounced (2.5 s) before
+updating the history, so BLE arrival order does not leak into the UI. The
+history persists across days and app restarts (cleared on logout/app data
+clear). It never triggers an unlock or HTTP call by itself.
 
 ### DML reader button-tap experience (corrected understanding)
 

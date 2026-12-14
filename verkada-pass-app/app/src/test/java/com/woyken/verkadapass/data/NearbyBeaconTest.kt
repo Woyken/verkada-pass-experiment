@@ -1,7 +1,9 @@
 package com.woyken.verkadapass.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NearbyBeaconTest {
@@ -50,24 +52,87 @@ class NearbyBeaconTest {
         assertNull(NearbyBeacon.parseRawScanRecord(null))
     }
 
+    private val doors = listOf(
+        DoorItem("zeta", "Zeta", floorId = "f3"),
+        DoorItem("bravo", "Bravo", floorId = "f1"),
+        DoorItem("delta", "Delta", floorId = "f2"),
+        DoorItem("alpha", "Alpha", floorId = "f1"),
+        DoorItem("charlie", "Charlie", floorId = "f2"),
+        DoorItem("echo", "Echo", floorId = "f3"),
+    )
+
     @Test
-    fun sortDoorsPutsFavoritesFirstThenNearbyThenOriginalOrder() {
-        val doors = listOf(
-            DoorItem("zeta", "Zeta"),
-            DoorItem("bravo", "Bravo"),
-            DoorItem("delta", "Delta"),
-            DoorItem("alpha", "Alpha"),
-            DoorItem("charlie", "Charlie"),
-            DoorItem("echo", "Echo"),
-        )
+    fun sortDoorsPutsFavoritesFirstThenGroupsByNameThenOriginalOrder() {
         val sorted = sortDoors(
             doors = doors,
             favoriteIds = setOf("bravo", "alpha"),
-            nearbyDoorIds = listOf("charlie", "delta"),
+            nearbyGroups = listOf(listOf("delta", "charlie")),
         )
         assertEquals(
             listOf("bravo", "alpha", "charlie", "delta", "zeta", "echo"),
             sorted.map { it.accessPointId },
         )
+    }
+
+    @Test
+    fun activateHistoryGroupsByPlaceAndMovesMostRecentGroupToTop() {
+        val empty = NearbyHistory()
+        val office1 = activateNearbyHistory(empty, listOf("bravo", "alpha"), doors, now = 1L)
+        assertEquals(listOf("place:f1"), office1.groups.map { it.id })
+        assertEquals(listOf("alpha", "bravo"), office1.groups.single().doorIds)
+
+        val office2 = activateNearbyHistory(office1, listOf("delta"), doors, now = 2L)
+        assertEquals(listOf("place:f2", "place:f1"), office2.groups.map { it.id })
+        assertEquals(listOf("delta"), office2.groups[0].doorIds)
+        assertEquals(listOf("alpha", "bravo"), office2.groups[1].doorIds)
+
+        // A new door on the same floor joins the existing group; it stays on top.
+        val office2More = activateNearbyHistory(office2, listOf("charlie"), doors, now = 3L)
+        assertEquals(listOf("place:f2", "place:f1"), office2More.groups.map { it.id })
+        assertEquals(listOf("charlie", "delta"), office2More.groups[0].doorIds)
+
+        // Back at office 1: that group moves to the top again, office 2 stays below.
+        val backAtOffice1 = activateNearbyHistory(office2More, listOf("bravo"), doors, now = 4L)
+        assertEquals(listOf("place:f1", "place:f2"), backAtOffice1.groups.map { it.id })
+        assertEquals(listOf("alpha", "bravo"), backAtOffice1.groups[0].doorIds)
+        assertEquals(listOf("charlie", "delta"), backAtOffice1.groups[1].doorIds)
+
+        // A new door on office 1's floor joins office 1's group.
+        val doorsPlusNew = doors + DoorItem("aardvark", "Aardvark", floorId = "f1")
+        val withNewDoor = activateNearbyHistory(backAtOffice1, listOf("aardvark"), doorsPlusNew, now = 5L)
+        assertEquals(listOf("place:f1", "place:f2"), withNewDoor.groups.map { it.id })
+        assertEquals(listOf("aardvark", "alpha", "bravo"), withNewDoor.groups[0].doorIds)
+    }
+
+    @Test
+    fun activationNeededOnlyForNewDoorsOrNonTopGroups() {
+        val history = NearbyHistory(
+            groups = listOf(
+                NearbyGroup("place:f1", listOf("alpha", "bravo"), 2L),
+                NearbyGroup("place:f2", listOf("charlie", "delta"), 1L),
+            ),
+        )
+        assertFalse(nearbyNeedsActivation(history, "alpha", "place:f1"))
+        assertFalse(nearbyNeedsActivation(history, "bravo", "place:f1"))
+        assertTrue(nearbyNeedsActivation(history, "charlie", "place:f2"))
+        assertTrue(nearbyNeedsActivation(history, "zeta", "place:f3"))
+        // Same place as the top group but a door not in the group yet.
+        assertTrue(nearbyNeedsActivation(history, "new-door", "place:f1"))
+    }
+
+    @Test
+    fun doorWithoutPlaceMetadataUsesStableVisitGroup() {
+        val noPlace = DoorItem("loose", "Loose door", floorId = "", accessControllerId = "")
+        val first = activateNearbyHistory(NearbyHistory(), listOf("loose"), listOf(noPlace), now = 10L)
+        assertEquals("visit:10", first.groups.single().id)
+        val second = activateNearbyHistory(
+            NearbyHistory(first.groups + NearbyGroup("place:other", listOf("other"), 5L)),
+            listOf("loose"),
+            listOf(noPlace),
+            now = 20L,
+        )
+        assertEquals(2, second.groups.size)
+        assertEquals("visit:10", second.groups.first().id)
+        assertEquals(listOf("loose"), second.groups.first().doorIds)
     }
 }

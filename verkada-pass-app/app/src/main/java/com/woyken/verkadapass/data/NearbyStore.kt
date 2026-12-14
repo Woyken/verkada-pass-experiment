@@ -1,29 +1,27 @@
 package com.woyken.verkadapass.data
 
 import android.content.Context
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 /**
- * Doors seen nearby today. Order is preserved; it is sorted by door name when
- * the door list loads, and newly discovered doors are appended during a session
- * so existing rows do not reshuffle.
+ * Persistent nearby place history. Groups stay forever (across days and app
+ * restarts) in recency order; cleared only on logout or app data clear.
  */
 class NearbyStore(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true }
 
-    fun loadToday(): List<String> {
-        if (prefs.getString(KEY_DATE, null) != today()) return emptyList()
-        val raw = prefs.getString(KEY_IDS, null) ?: return emptyList()
-        return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+    fun load(): NearbyHistory {
+        val raw = prefs.getString(KEY_HISTORY, null) ?: return NearbyHistory()
+        return runCatching { json.decodeFromString<NearbyHistory>(raw) }
+            .getOrDefault(NearbyHistory())
     }
 
-    fun saveToday(ids: List<String>) {
+    fun save(history: NearbyHistory) {
         prefs.edit()
-            .putString(KEY_DATE, today())
-            .putString(KEY_IDS, ids.joinToString("\n"))
+            .putString(KEY_HISTORY, json.encodeToString(history))
             .apply()
     }
 
@@ -33,10 +31,6 @@ class NearbyStore(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "door_nearby"
-        private const val KEY_DATE = "date"
-        private const val KEY_IDS = "door_ids"
-
-        fun today(): String =
-            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        private const val KEY_HISTORY = "history"
     }
 }

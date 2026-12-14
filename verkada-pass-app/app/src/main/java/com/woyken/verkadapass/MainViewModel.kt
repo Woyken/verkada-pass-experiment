@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.woyken.verkadapass.data.BleDiagnostics
@@ -12,12 +13,16 @@ import com.woyken.verkadapass.data.BleKeyPair
 import com.woyken.verkadapass.data.BleKeyStore
 import com.woyken.verkadapass.data.DoorItem
 import com.woyken.verkadapass.data.NearbyBeacon
+import com.woyken.verkadapass.data.NearbyHistory
 import com.woyken.verkadapass.data.NearbyStore
 import com.woyken.verkadapass.data.RemoteBuild
 import com.woyken.verkadapass.data.SessionData
 import com.woyken.verkadapass.data.SessionStore
 import com.woyken.verkadapass.data.UpdateChecker
 import com.woyken.verkadapass.data.VerkadaApi
+import com.woyken.verkadapass.data.activateNearbyHistory
+import com.woyken.verkadapass.data.nearbyNeedsActivation
+import com.woyken.verkadapass.data.nearbyPlaceKey
 import com.woyken.verkadapass.ble.BlePermissions
 import com.woyken.verkadapass.ble.BleRuntime
 import com.woyken.verkadapass.ble.BleUnlockService
@@ -29,7 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 enum class AppScreen { Loading, EmailInput, MagicLinkInput, DoorList, TileSettings }
 
@@ -62,8 +67,10 @@ data class AppUiState(
     val unlockedDoorId: String? = null,
     val updateAvailable: RemoteBuild? = null,
     val ble: BleUiState = BleUiState(),
-    /** Door IDs seen nearby today, in display order (below favorites). */
-    val nearbyDoorIds: List<String> = emptyList(),
+    /** Persistent place groups (door IDs), most recently seen group first. */
+    val nearbyGroups: List<List<String>> = emptyList(),
+    /** Doors whose beacon is currently being seen (live nearby tag). */
+    val liveNearbyDoorIds: Set<String> = emptySet(),
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -78,8 +85,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val nearbyScanner = NearbyBeaconScanner(application)
     private val nearbyLock = Any()
     private val pendingNearby = linkedSetOf<String>()
-    private val seenBeaconKeys = mutableSetOf<Int>()
-    private val beaconToDoor = mutableMapOf<Int, String>()
+    private val seenBeaconAt = ConcurrentHashMap<Int, Long>()
+    private val liveBeaconSeenAt = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var beaconToDoor: Map<Int, String> = emptyMap()
+    @Volatile
+    private var placeKeyByDoor: Map<String, String?> = emptyMap()
+    @Volatile
+    private var historySnapshot = NearbyHistory()
+    private var nearbyHistory = NearbyHistory()
     private var nearbyFlushJob: Job? = null
     private var nearbyVisible = false
 
@@ -98,9 +112,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (BleUnlockService.migrateDefaults(application)) {
             BleUnlockService.stop(application)
         }
-        val savedNearby = nearbyStore.loadToday()
-        if (savedNearby.isNotEmpty()) {
-            _state.value = _state.value.copy(nearbyDoorIds = savedNearby)
+        nearbyHistory = nearbyStore.load()
+        historySnapshot = nearbyHistory
+        if (nearbyHistory.groups.isNotEmpty()) {
+            _state.value = _state.value.copy(
+                nearbyGroups = nearbyHistory.groups.map { it.doorIds },
+            )
         }
         viewModelScope.launch {
             val saved = sessionStore.session.first()
@@ -198,17 +215,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             result.fold(
                 onSuccess = { doors ->
                     rebuildBeaconMap(doors)
-                    val names = doors.associate {
-                        it.accessPointId to it.name.lowercase(Locale.ROOT)
-                    }
-                    val today = _state.value.nearbyDoorIds
-                        .filter { it in names }
-                        .sortedBy { names[it] }
-                    _state.value = _state.value.copy(
-                        isLoading = false,
-                        doors = doors,
-                        nearbyDoorIds = today,
-                    )
+                    _state.value = _state.value.copy(isLoading = false, doors = doors)
                     resolveSeenBeacons()
                 },
                 onFailure = { e ->
@@ -254,11 +261,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             BleRuntime.reset()
             onStopNearbyScan()
             nearbyStore.clear()
-            nearbyFlushJob?.cancel()
-            nearbyFlushJob = null
-            pendingNearby.clear()
-            synchronized(nearbyLock) { seenBeaconKeys.clear() }
-            beaconToDoor.clear()
+            synchronized(nearbyLock) {
+                nearbyFlushJob?.cancel()
+                nearbyFlushJob = null
+                pendingNearby.clear()
+            }
+            seenBeaconAt.clear()
+            liveBeaconSeenAt.clear()
+            beaconToDoor = emptyMap()
+            placeKeyByDoor = emptyMap()
+            nearbyHistory = NearbyHistory()
+            historySnapshot = nearbyHistory
             _state.value = AppUiState(
                 screen = AppScreen.EmailInput,
                 favoriteDoorIds = _state.value.favoriteDoorIds,
@@ -268,18 +281,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------------------------------------------------------------------
-    // Nearby doors (reader iBeacon -> today's group below favorites)
+    // Nearby doors (reader iBeacon -> persistent place groups + live tag)
     // ---------------------------------------------------------------------
 
     fun onStartNearbyScan() {
         nearbyVisible = true
-        syncNearbyDay()
         maybeStartNearbyScanner()
     }
 
     fun onStopNearbyScan() {
         nearbyVisible = false
         nearbyScanner.stop()
+        seenBeaconAt.clear()
+        liveBeaconSeenAt.clear()
+        if (_state.value.liveNearbyDoorIds.isNotEmpty()) {
+            _state.value = _state.value.copy(liveNearbyDoorIds = emptySet())
+        }
     }
 
     fun onNearbyPermissionsChanged() {
@@ -289,72 +306,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun maybeStartNearbyScanner() {
         if (!nearbyVisible) return
         if (!NearbyPermissions.has(getApplication())) return
-        nearbyScanner.start { major, minor -> onBeaconSeen(major, minor) }
+        nearbyScanner.start { major, minor, rssi -> onBeaconSeen(major, minor, rssi) }
     }
 
-    /** Resets the nearby set when the local date rolls over. */
-    private fun syncNearbyDay() {
-        val stored = nearbyStore.loadToday()
-        if (stored.isEmpty() && _state.value.nearbyDoorIds.isNotEmpty()) {
-            _state.value = _state.value.copy(nearbyDoorIds = emptyList())
-            nearbyFlushJob?.cancel()
-            nearbyFlushJob = null
-            pendingNearby.clear()
-            synchronized(nearbyLock) { seenBeaconKeys.clear() }
-        }
-    }
-
-    private fun onBeaconSeen(major: Int, minor: Int) {
+    /** Called from ScanCallback threads. */
+    private fun onBeaconSeen(major: Int, minor: Int, rssi: Int) {
+        if (rssi < NEARBY_MIN_RSSI) return
         val key = NearbyBeacon.key(major, minor)
-        val isNew = synchronized(nearbyLock) { seenBeaconKeys.add(key) }
-        if (!isNew) return
-        viewModelScope.launch {
-            beaconToDoor[key]?.let { queueNearby(listOf(it)) }
+        val now = SystemClock.elapsedRealtime()
+        seenBeaconAt[key] = now
+        val doorId = beaconToDoor[key] ?: return
+        liveBeaconSeenAt[doorId] = now
+        if (nearbyNeedsActivation(historySnapshot, doorId, placeKeyByDoor[doorId])) {
+            queueNearby(doorId)
         }
     }
 
     private fun rebuildBeaconMap(doors: List<DoorItem>) {
-        beaconToDoor.clear()
+        val beacons = HashMap<Int, String>()
+        val places = HashMap<String, String?>()
         for (door in doors) {
+            places[door.accessPointId] = door.nearbyPlaceKey()
             for (serial in door.readerSerials) {
                 val pair = NearbyBeacon.majorMinorForSerial(serial) ?: continue
-                beaconToDoor[NearbyBeacon.key(pair.first, pair.second)] = door.accessPointId
+                beacons[NearbyBeacon.key(pair.first, pair.second)] = door.accessPointId
+            }
+        }
+        beaconToDoor = beacons
+        placeKeyByDoor = places
+    }
+
+    private fun resolveSeenBeacons() {
+        val now = SystemClock.elapsedRealtime()
+        for ((key, seenAt) in seenBeaconAt) {
+            if (now - seenAt > LIVE_NEARBY_TTL_MS) continue
+            val doorId = beaconToDoor[key] ?: continue
+            val previous = liveBeaconSeenAt[doorId] ?: 0L
+            if (seenAt > previous) liveBeaconSeenAt[doorId] = seenAt
+            if (nearbyNeedsActivation(historySnapshot, doorId, placeKeyByDoor[doorId])) {
+                queueNearby(doorId)
+            }
+        }
+        refreshLiveNearby()
+    }
+
+    private fun refreshLiveNearby() {
+        if (!nearbyVisible) return
+        val now = SystemClock.elapsedRealtime()
+        liveBeaconSeenAt.keys.removeIf { doorId ->
+            now - (liveBeaconSeenAt[doorId] ?: 0L) > LIVE_NEARBY_TTL_MS
+        }
+        val live = liveBeaconSeenAt.keys.toSet()
+        if (live != _state.value.liveNearbyDoorIds) {
+            _state.value = _state.value.copy(liveNearbyDoorIds = live)
+        }
+    }
+
+    private fun queueNearby(doorId: String) {
+        synchronized(nearbyLock) {
+            pendingNearby.add(doorId)
+            if (nearbyFlushJob?.isActive == true) return
+            nearbyFlushJob = viewModelScope.launch {
+                delay(NEARBY_DEBOUNCE_MS)
+                flushNearby()
             }
         }
     }
 
-    private fun resolveSeenBeacons() {
-        val keys = synchronized(nearbyLock) { seenBeaconKeys.toList() }
-        val ids = keys.mapNotNull { beaconToDoor[it] }.distinct()
-        if (ids.isNotEmpty()) queueNearby(ids)
-    }
-
-    private fun queueNearby(ids: Collection<String>) {
-        val current = _state.value.nearbyDoorIds
-        ids.forEach { id -> if (id !in current) pendingNearby.add(id) }
-        if (pendingNearby.isEmpty() || nearbyFlushJob?.isActive == true) return
-        nearbyFlushJob = viewModelScope.launch {
-            delay(NEARBY_DEBOUNCE_MS)
-            flushNearby()
-        }
-    }
-
     private fun flushNearby() {
-        val pending = pendingNearby.toList()
-        pendingNearby.clear()
-        nearbyFlushJob = null
-        if (pending.isEmpty()) return
-        val current = _state.value.nearbyDoorIds
-        val names = _state.value.doors.associate {
-            it.accessPointId to it.name.lowercase(Locale.ROOT)
+        val pending: Set<String>
+        synchronized(nearbyLock) {
+            pending = pendingNearby.toSet()
+            pendingNearby.clear()
+            nearbyFlushJob = null
         }
-        // New discoveries are appended in name order so existing rows above
-        // them do not reshuffle mid-tap.
-        val newIds = pending.filter { it !in current }.sortedBy { names[it] ?: it }
-        if (newIds.isEmpty()) return
-        val updated = current + newIds
-        nearbyStore.saveToday(updated)
-        _state.value = _state.value.copy(nearbyDoorIds = updated)
+        if (pending.isEmpty()) return
+        val updated = activateNearbyHistory(
+            history = nearbyHistory,
+            pendingDoorIds = pending,
+            doors = _state.value.doors,
+            now = System.currentTimeMillis(),
+        )
+        if (updated == nearbyHistory) return
+        nearbyHistory = updated
+        historySnapshot = updated
+        nearbyStore.save(updated)
+        _state.value = _state.value.copy(
+            nearbyGroups = updated.groups.map { it.doorIds },
+        )
     }
 
     // ---------------------------------------------------------------------
@@ -417,6 +456,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshBleStatus() {
         maybeStartNearbyScanner()
+        refreshLiveNearby()
         val app = getApplication<Application>()
         val runtime = BleRuntime.state.value
         val session = _state.value.session
@@ -613,9 +653,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         nearbyScanner.stop()
-        nearbyFlushJob?.cancel()
+        synchronized(nearbyLock) {
+            nearbyFlushJob?.cancel()
+            nearbyFlushJob = null
+        }
         super.onCleared()
     }
 }
 
 private const val NEARBY_DEBOUNCE_MS = 2_500L
+private const val LIVE_NEARBY_TTL_MS = 15_000L
+/** Ignore far/lingering beacons so adjacent places don't flip each other. */
+private const val NEARBY_MIN_RSSI = -80

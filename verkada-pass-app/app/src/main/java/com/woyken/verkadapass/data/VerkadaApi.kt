@@ -139,6 +139,8 @@ class VerkadaApi {
                     name = door["name"]?.jsonPrimitive?.content ?: "Unknown Door",
                     location = door["location"]?.jsonPrimitive?.content ?: "",
                     readerSerials = readerSerials,
+                    floorId = door["floorId"]?.jsonPrimitive?.contentOrNull ?: "",
+                    accessControllerId = door["accessControllerId"]?.jsonPrimitive?.contentOrNull ?: "",
                 )
             }
         }

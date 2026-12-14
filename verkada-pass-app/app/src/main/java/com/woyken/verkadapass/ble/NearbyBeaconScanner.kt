@@ -25,7 +25,7 @@ class NearbyBeaconScanner(context: Context) {
 
     val isScanning: Boolean get() = callback != null
 
-    fun start(onBeacon: (major: Int, minor: Int) -> Unit): Boolean {
+    fun start(onBeacon: (major: Int, minor: Int, rssi: Int) -> Unit): Boolean {
         if (callback != null) return true
         if (!NearbyPermissions.has(appContext)) return false
         return try {
@@ -47,7 +47,7 @@ class NearbyBeaconScanner(context: Context) {
             val scanCallback = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
                     val beacon = NearbyBeacon.parse(result.scanRecord) ?: return
-                    onBeacon(beacon.first, beacon.second)
+                    onBeacon(beacon.first, beacon.second, result.rssi)
                 }
 
                 override fun onScanFailed(errorCode: Int) {

@@ -18,7 +18,7 @@ A clean third-party Android app (`verkada-pass-app/`) that reproduces the Verkad
 - Session persistence — skip login on next launch
 - Door list with one-tap unlock
 - **Hands-free BLE unlock** — hold the phone ~2 cm from the reader; the app advertises FD3A and serves the unlock GATT exchange in a background service
-- **Nearby doors** — a reader's iBeacon marks its door with a nearby icon and pins it below favorites for the rest of the day; scanning runs only while the door list is open
+- **Nearby doors** — a reader's iBeacon shows a live nearby icon on its door, and places (doors grouped by floor/controller) move to the top below favorites in recency order; returning to a place moves its doors back to the top
 - **Home screen widget** — 1×1 widget per door, tap to unlock
 - **Quick Settings tiles** — up to 4 tiles, each assigned to a door
 
