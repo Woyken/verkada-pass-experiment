@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">Verkada Pass</string>
     <string name="widget_description">Unlock a door with one tap</string>
+    <string name="apdu_service_description">Verkada Pass NFC</string>
+    <string name="apdu_aid_description">Verkada Pass door access</string>
 </resources>

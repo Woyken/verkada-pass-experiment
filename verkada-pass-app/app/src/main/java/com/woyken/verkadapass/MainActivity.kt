@@ -1,5 +1,8 @@
 package com.woyken.verkadapass
 
+import android.content.ComponentName
+import android.nfc.NfcAdapter
+import android.nfc.cardemulation.CardEmulation
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -14,12 +17,52 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.woyken.verkadapass.nfc.VerkadaNfcService
 import com.woyken.verkadapass.ui.DoorListScreen
 import com.woyken.verkadapass.ui.EmailInputScreen
 import com.woyken.verkadapass.ui.MagicLinkInputScreen
 import com.woyken.verkadapass.ui.TileSettingsScreen
 
 class MainActivity : ComponentActivity() {
+
+    /**
+     * AID `A0000002471001` lives in the "other" category, where Android has no
+     * persistent default app. When both the official Verkada Pass and this app
+     * are installed, the system shows a chooser and the tap only picks an app
+     * for the next tap. Declaring this service as preferred while our activity
+     * is resumed makes our app win deterministically during a test.
+     */
+    override fun onResume() {
+        super.onResume()
+        preferOurNfcService()
+    }
+
+    override fun onPause() {
+        try {
+            val adapter = NfcAdapter.getDefaultAdapter(this)
+            if (adapter != null) CardEmulation.getInstance(adapter).unsetPreferredService(this)
+        } catch (_: Throwable) {
+            // Older OEM stacks can throw when NFC is unavailable; harmless.
+        }
+        super.onPause()
+    }
+
+    private fun preferOurNfcService() {
+        val enabled = getSharedPreferences("verkada_nfc_settings", MODE_PRIVATE)
+            .getBoolean("nfc_enabled", true)
+        val adapter = NfcAdapter.getDefaultAdapter(this) ?: return
+        if (!enabled || !adapter.isEnabled) return
+        try {
+            val cardEmulation = CardEmulation.getInstance(adapter)
+            cardEmulation.setPreferredService(
+                this,
+                ComponentName(this, VerkadaNfcService::class.java),
+            )
+        } catch (_: Throwable) {
+            // Some OEMs (notably Samsung builds) ignore this; the NFC card in
+            // the UI explains how to disable the official app instead.
+        }
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -61,6 +104,10 @@ class MainActivity : ComponentActivity() {
                                 onCheckForUpdate = viewModel::checkForUpdate,
                                 onDownloadUpdate = viewModel::openReleasePage,
                                 onDismissUpdate = viewModel::dismissUpdate,
+                                onToggleNfc = viewModel::setNfcEnabled,
+                                onRefreshNfc = viewModel::refreshNfcStatus,
+                                onRetryNfcRegistration = viewModel::retryNfcRegistration,
+                                onResetNfcKey = viewModel::resetNfcKey,
                             )
                         }
                         AppScreen.TileSettings -> {

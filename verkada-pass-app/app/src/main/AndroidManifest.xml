@@ -3,6 +3,15 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.NFC" />
+
+    <!-- HCE is optional: the app still works on devices without NFC. -->
+    <uses-feature
+        android:name="android.hardware.nfc"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.nfc.hce"
+        android:required="false" />
 
     <application
         android:name=".VerkadaPassApplication"
@@ -102,6 +111,25 @@
             android:name=".widget.UnlockForegroundService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
+
+        <!--
+          Host Card Emulation endpoint. Disabled until the user enables NFC in
+          the app (or the app enables it automatically after login); the toggle
+          flips this component through PackageManager. Same AID and service
+          declaration as the official Verkada Pass app.
+        -->
+        <service
+            android:name=".nfc.VerkadaNfcService"
+            android:enabled="false"
+            android:exported="true"
+            android:permission="android.permission.BIND_NFC_SERVICE">
+            <intent-filter>
+                <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.nfc.cardemulation.host_apdu_service"
+                android:resource="@xml/apdu_service" />
+        </service>
     </application>
 
 </manifest>

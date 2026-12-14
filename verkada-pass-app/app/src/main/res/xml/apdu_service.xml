@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/apdu_service_description"
+    android:requireDeviceUnlock="false"
+    android:requireDeviceScreenOn="false">
+    <!--
+      Same applet AID and category as the official Verkada Pass app
+      (com.verkada.passapp.nfc.PassNfcCardService). "other" routes taps to this
+      service for any ISO-DEP reader, not only payment terminals.
+    -->
+    <aid-group
+        android:description="@string/apdu_aid_description"
+        android:category="other">
+        <aid-filter android:name="A0000002471001" />
+    </aid-group>
+</host-apdu-service>

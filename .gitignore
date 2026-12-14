@@ -3,3 +3,5 @@ Verkada_py/
 jadx*
 apktool*
 *.apk
+
+.research/

@@ -31,3 +31,16 @@ data class UnlockResult(
     val duration: Double? = null,
     val error: String? = null,
 )
+
+data class RegisteredAuthKey(
+    val fingerprint: String,
+    val keyType: String,
+)
+
+/** Server-side NFC feature gates, shown in the UI to diagnose a rejected tap. */
+data class NfcAccessInfo(
+    val orgNfcEnabled: Boolean? = null,
+    val fastUnlockEnabled: Boolean? = null,
+    val userNfcAllowed: Boolean? = null,
+    val rawNfcFlags: Map<String, String> = emptyMap(),
+)

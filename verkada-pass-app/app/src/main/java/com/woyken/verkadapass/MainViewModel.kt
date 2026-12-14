@@ -1,23 +1,41 @@
 package com.woyken.verkadapass
 
 import android.app.Application
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.woyken.verkadapass.data.DoorItem
+import com.woyken.verkadapass.data.NfcAccessInfo
+import com.woyken.verkadapass.data.NfcDiagnostics
+import com.woyken.verkadapass.data.NfcKeyStore
 import com.woyken.verkadapass.data.RemoteBuild
 import com.woyken.verkadapass.data.SessionData
 import com.woyken.verkadapass.data.SessionStore
 import com.woyken.verkadapass.data.UpdateChecker
 import com.woyken.verkadapass.data.VerkadaApi
+import com.woyken.verkadapass.nfc.VerkadaNfcService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 enum class AppScreen { Loading, EmailInput, MagicLinkInput, DoorList, TileSettings }
+
+data class NfcUiState(
+    val available: Boolean = false,
+    val enabled: Boolean = false,
+    val registering: Boolean = false,
+    val registered: Boolean = false,
+    val fingerprint: String? = null,
+    val message: String? = null,
+    val lastEvent: String? = null,
+    val tapCount: Int = 0,
+    val accessInfo: NfcAccessInfo? = null,
+)
 
 data class AppUiState(
     val screen: AppScreen = AppScreen.Loading,
@@ -31,6 +49,7 @@ data class AppUiState(
     val unlockingDoorId: String? = null,
     val unlockedDoorId: String? = null,
     val updateAvailable: RemoteBuild? = null,
+    val nfc: NfcUiState = NfcUiState(),
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -39,9 +58,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val api = VerkadaApi()
     private val updateChecker = UpdateChecker(application)
     private val favorites = application.getSharedPreferences("door_favorites", Context.MODE_PRIVATE)
+    private val nfcSettings = application.getSharedPreferences("verkada_nfc_settings", Context.MODE_PRIVATE)
+
+    /** HCE support is a package-manager feature, not just an NFC radio. */
+    private val nfcAvailable: Boolean =
+        application.packageManager.hasSystemFeature(PackageManager.FEATURE_NFC_HOST_CARD_EMULATION)
 
     private val _state = MutableStateFlow(AppUiState(
         favoriteDoorIds = favorites.getStringSet("door_ids", emptySet())?.toSet() ?: emptySet(),
+        nfc = NfcUiState(available = nfcAvailable),
     ))
     val state: StateFlow<AppUiState> = _state
 
@@ -51,9 +76,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val saved = sessionStore.session.first()
             if (saved != null) {
+                // Refresh the SharedPreferences mirror used by widgets and the
+                // NFC service (the DataStore flow is not readable synchronously).
+                sessionStore.save(saved)
                 _state.value = _state.value.copy(screen = AppScreen.DoorList, session = saved, email = saved.email)
+                setupNfc(saved)
                 loadDoors(saved)
             } else {
+                applyNfcComponent(enabled = false)
                 _state.value = _state.value.copy(screen = AppScreen.EmailInput)
             }
         }
@@ -107,6 +137,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             session = session,
                             email = session.email,
                         )
+                        setupNfc(session)
                         loadDoors(session)
                     },
                     onFailure = { e ->
@@ -178,7 +209,174 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun logout() {
         viewModelScope.launch {
             sessionStore.clear()
-            _state.value = AppUiState(screen = AppScreen.EmailInput, favoriteDoorIds = _state.value.favoriteDoorIds)
+            applyNfcComponent(enabled = false)
+            _state.value = AppUiState(
+                screen = AppScreen.EmailInput,
+                favoriteDoorIds = _state.value.favoriteDoorIds,
+                nfc = NfcUiState(available = nfcAvailable, enabled = false),
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // NFC unlock (Host Card Emulation)
+    // ---------------------------------------------------------------------
+
+    fun setNfcEnabled(enabled: Boolean) {
+        val app = getApplication<Application>()
+        nfcSettings.edit().putBoolean(KEY_NFC_ENABLED, enabled).apply()
+        applyNfcComponent(enabled)
+        _state.value = _state.value.copy(
+            nfc = _state.value.nfc.copy(
+                enabled = enabled,
+                message = if (enabled) null else "Tap-to-unlock is off.",
+            ),
+        )
+        val session = _state.value.session ?: return
+        if (enabled) {
+            val key = NfcKeyStore.getOrCreate(app, session.userId)
+            _state.value = _state.value.copy(
+                nfc = _state.value.nfc.copy(
+                    fingerprint = key.shortFingerprint,
+                    registered = NfcKeyStore.isRegistered(app, session.userId, key),
+                ),
+            )
+            registerNfcKey(session, key)
+            loadNfcAccessInfo(session)
+        }
+    }
+
+    /** Re-reads the HCE diagnostic ring while the door list is on screen. */
+    fun refreshNfcStatus() {
+        val app = getApplication<Application>()
+        val lastEvent = NfcDiagnostics.lastEvent(app)
+        val tapCount = NfcDiagnostics.tapCount(app)
+        val nfc = _state.value.nfc
+        if (lastEvent == nfc.lastEvent && tapCount == nfc.tapCount) return
+        _state.value = _state.value.copy(
+            nfc = nfc.copy(lastEvent = lastEvent, tapCount = tapCount),
+        )
+    }
+
+    fun retryNfcRegistration() {
+        val session = _state.value.session ?: return
+        registerNfcKey(session)
+    }
+
+    /** Forgets the local X25519 key and registers a brand-new one. */
+    fun resetNfcKey() {
+        val session = _state.value.session ?: return
+        val app = getApplication<Application>()
+        NfcKeyStore.clear(app, session.userId)
+        val key = NfcKeyStore.getOrCreate(app, session.userId)
+        _state.value = _state.value.copy(
+            nfc = _state.value.nfc.copy(
+                fingerprint = key.shortFingerprint,
+                registered = false,
+                message = "Generated a new NFC key.",
+            ),
+        )
+        registerNfcKey(session, key)
+    }
+
+    private fun setupNfc(session: SessionData) {
+        val app = getApplication<Application>()
+        if (!nfcAvailable) {
+            applyNfcComponent(enabled = false)
+            _state.value = _state.value.copy(
+                nfc = _state.value.nfc.copy(
+                    available = false,
+                    enabled = false,
+                    message = "This phone does not support NFC card emulation.",
+                ),
+            )
+            return
+        }
+
+        val enabled = nfcSettings.getBoolean(KEY_NFC_ENABLED, true)
+        applyNfcComponent(enabled)
+        val key = NfcKeyStore.getOrCreate(app, session.userId)
+        _state.value = _state.value.copy(
+            nfc = _state.value.nfc.copy(
+                available = true,
+                enabled = enabled,
+                fingerprint = key.shortFingerprint,
+                registered = NfcKeyStore.isRegistered(app, session.userId, key),
+                lastEvent = NfcDiagnostics.lastEvent(app),
+                tapCount = NfcDiagnostics.tapCount(app),
+            ),
+        )
+        loadNfcAccessInfo(session)
+        if (enabled) {
+            registerNfcKey(session, key)
+        }
+    }
+
+    private fun loadNfcAccessInfo(session: SessionData) {
+        viewModelScope.launch {
+            api.fetchNfcAccessInfo(session).onSuccess { info ->
+                _state.value = _state.value.copy(
+                    nfc = _state.value.nfc.copy(accessInfo = info),
+                )
+            }
+        }
+    }
+
+    private fun registerNfcKey(session: SessionData, knownKey: com.woyken.verkadapass.data.NfcKeyPair? = null) {
+        if (_state.value.nfc.registering) return
+        val app = getApplication<Application>()
+        val key = knownKey ?: NfcKeyStore.getOrCreate(app, session.userId)
+        _state.value = _state.value.copy(
+            nfc = _state.value.nfc.copy(
+                registering = true,
+                fingerprint = key.shortFingerprint,
+                message = null,
+            ),
+        )
+        viewModelScope.launch {
+            val result = api.ensureNfcKeyRegistered(session, key.publicKeyHex, key.fingerprint)
+            result.fold(
+                onSuccess = { newlyRegistered ->
+                    NfcKeyStore.markRegistered(app, session.userId, key.fingerprint)
+                    _state.value = _state.value.copy(
+                        nfc = _state.value.nfc.copy(
+                            registering = false,
+                            registered = true,
+                            message = if (newlyRegistered) {
+                                "NFC key registered with Verkada."
+                            } else {
+                                "NFC key already registered."
+                            },
+                        ),
+                    )
+                },
+                onFailure = { e ->
+                    _state.value = _state.value.copy(
+                        nfc = _state.value.nfc.copy(
+                            registering = false,
+                            registered = NfcKeyStore.isRegistered(app, session.userId, key),
+                            message = "NFC key registration failed: ${e.message}",
+                        ),
+                    )
+                },
+            )
+        }
+    }
+
+    private fun applyNfcComponent(enabled: Boolean) {
+        val app = getApplication<Application>()
+        val component = ComponentName(app, VerkadaNfcService::class.java)
+        val desired = if (enabled) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } else {
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        }
+        try {
+            app.packageManager.setComponentEnabledSetting(component, desired, PackageManager.DONT_KILL_APP)
+        } catch (_: Exception) {
+            // Some OEMs refuse component toggles while the app is in the
+            // background. The service stays enabled; the toggle still governs
+            // registration and the UI state.
         }
     }
 
@@ -216,5 +414,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
+    }
+
+    private companion object {
+        const val KEY_NFC_ENABLED = "nfc_enabled"
     }
 }

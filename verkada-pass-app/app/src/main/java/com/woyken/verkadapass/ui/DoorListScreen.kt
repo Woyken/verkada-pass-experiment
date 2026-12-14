@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Nfc
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -19,9 +20,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.woyken.verkadapass.AppUiState
+import com.woyken.verkadapass.NfcUiState
 import com.woyken.verkadapass.data.DoorItem
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -36,10 +40,23 @@ fun DoorListScreen(
     onCheckForUpdate: () -> Unit = {},
     onDownloadUpdate: () -> Unit = {},
     onDismissUpdate: () -> Unit = {},
+    onToggleNfc: (Boolean) -> Unit = {},
+    onRefreshNfc: () -> Unit = {},
+    onRetryNfcRegistration: () -> Unit = {},
+    onResetNfcKey: () -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { onCheckForUpdate() }
+
+    // The HCE service updates its diagnostics from the NFC process; poll while
+    // this screen is visible so a live tap result shows up immediately.
+    LaunchedEffect(Unit) {
+        while (true) {
+            onRefreshNfc()
+            delay(2_000)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -73,6 +90,13 @@ fun DoorListScreen(
                                 },
                             )
                             DropdownMenuItem(
+                                text = { Text("Re-register NFC key") },
+                                onClick = {
+                                    showMenu = false
+                                    onResetNfcKey()
+                                },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Logout") },
                                 onClick = {
                                     showMenu = false
@@ -93,6 +117,13 @@ fun DoorListScreen(
                     onDismiss = onDismissUpdate,
                 )
             }
+
+            NfcCard(
+                nfc = state.nfc,
+                hasSession = state.session != null,
+                onToggle = onToggleNfc,
+                onRetry = onRetryNfcRegistration,
+            )
 
             if (state.error != null) {
                 Snackbar(
@@ -136,6 +167,121 @@ fun DoorListScreen(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NfcCard(
+    nfc: NfcUiState,
+    hasSession: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onRetry: () -> Unit,
+) {
+    val status = when {
+        !nfc.available -> "This phone does not support NFC card emulation"
+        !nfc.enabled -> "Off — tap-to-unlock is disabled"
+        nfc.registering -> "Registering key with Verkada…"
+        nfc.registered -> "Ready — unlock your phone and tap the reader"
+        else -> "Waiting for key registration"
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = if (nfc.enabled && nfc.registered) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+    ) {
+        Column(modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 12.dp, bottom = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Nfc, contentDescription = null)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("NFC unlock", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    nfc.fingerprint?.let { fingerprint ->
+                        Text(
+                            text = "Key $fingerprint",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    nfc.accessInfo?.let { info ->
+                        val flags = buildList {
+                            info.orgNfcEnabled?.let { add("org NFC ${if (it) "on" else "off"}") }
+                            info.fastUnlockEnabled?.let { add("fast unlock ${if (it) "on" else "off"}") }
+                            info.userNfcAllowed?.let { add("user NFC ${if (it) "on" else "off"}") }
+                        }
+                        if (flags.isNotEmpty()) {
+                            Text(
+                                text = flags.joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (info.orgNfcEnabled == false || info.userNfcAllowed == false) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                }
+                Switch(
+                    checked = nfc.enabled,
+                    onCheckedChange = onToggle,
+                    enabled = nfc.available && hasSession,
+                )
+            }
+
+            if (nfc.registering) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                )
+            }
+
+            nfc.message?.let { message ->
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (message.contains("failed", ignoreCase = true)) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+
+            if (nfc.enabled && nfc.available && !nfc.registered && !nfc.registering) {
+                TextButton(onClick = onRetry) {
+                    Text("Retry key registration")
+                }
+            }
+
+            nfc.lastEvent?.let { event ->
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                Text(
+                    text = "NFC log · ${nfc.tapCount} tap(s)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = event,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                )
             }
         }
     }

@@ -17,6 +17,7 @@ A clean third-party Android app (`verkada-pass-app/`) that reproduces the Verkad
 - Magic-link login (paste the URL from your email)
 - Session persistence — skip login on next launch
 - Door list with one-tap unlock
+- **NFC unlock** — emulates the Verkada Pass NFC credential (tap the reader with the app in the background); the app registers its key with Verkada automatically
 - **Home screen widget** — 1×1 widget per door, tap to unlock
 - **Quick Settings tiles** — up to 4 tiles, each assigned to a door
 
@@ -39,3 +40,4 @@ See [`verkada-pass-test-client/README.md`](verkada-pass-test-client/README.md).
 ## Research Notes
 
 - [`verkada-pass-bluetooth.md`](verkada-pass-bluetooth.md) — BLE unlock flow, confirmed server-side zero-proximity validation
+- [`verkada-pass-nfc.md`](verkada-pass-nfc.md) — NFC HCE unlock protocol and live test procedure
