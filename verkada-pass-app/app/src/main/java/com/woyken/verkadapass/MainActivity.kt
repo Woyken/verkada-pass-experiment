@@ -1,12 +1,15 @@
-package com.woyken.verkadapass
+﻿package com.woyken.verkadapass
 
 import android.content.ComponentName
 import android.nfc.NfcAdapter
 import android.nfc.cardemulation.CardEmulation
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
@@ -16,7 +19,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.viewmodel.compose.viewModel
+import com.woyken.verkadapass.ble.BlePermissions
 import com.woyken.verkadapass.nfc.VerkadaNfcService
 import com.woyken.verkadapass.ui.DoorListScreen
 import com.woyken.verkadapass.ui.EmailInputScreen
@@ -24,6 +27,8 @@ import com.woyken.verkadapass.ui.MagicLinkInputScreen
 import com.woyken.verkadapass.ui.TileSettingsScreen
 
 class MainActivity : ComponentActivity() {
+
+    private val viewModel: MainViewModel by viewModels()
 
     /**
      * AID `A0000002471001` lives in the "other" category, where Android has no
@@ -35,6 +40,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         preferOurNfcService()
+        viewModel.ensureBleService()
     }
 
     override fun onPause() {
@@ -78,9 +84,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
+            val blePermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions(),
+            ) {
+                if (BlePermissions.hasPeripheral(this@MainActivity)) {
+                    viewModel.setBleEnabled(true)
+                } else {
+                    viewModel.onBlePermissionsDenied()
+                }
+            }
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    val viewModel: MainViewModel = viewModel()
                     val state by viewModel.state.collectAsState()
 
                     when (state.screen) {
@@ -119,6 +133,17 @@ class MainActivity : ComponentActivity() {
                                 onRefreshNfc = viewModel::refreshNfcStatus,
                                 onRetryNfcRegistration = viewModel::retryNfcRegistration,
                                 onResetNfcKey = viewModel::resetNfcKey,
+                                onToggleBle = { enabled ->
+                                    when {
+                                        !enabled -> viewModel.setBleEnabled(false)
+                                        BlePermissions.hasPeripheral(this@MainActivity) ->
+                                            viewModel.setBleEnabled(true)
+                                        else -> blePermissionLauncher.launch(
+                                            BlePermissions.required(this@MainActivity),
+                                        )
+                                    }
+                                },
+                                onRefreshBle = viewModel::refreshBleStatus,
                             )
                         }
                         AppScreen.TileSettings -> {
@@ -133,3 +158,5 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
+

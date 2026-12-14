@@ -8,4 +8,7 @@
     <exclude
         domain="sharedpref"
         path="verkada_nfc_keys.xml" />
+    <exclude
+        domain="sharedpref"
+        path="verkada_ble_keys.xml" />
 </full-backup-content>

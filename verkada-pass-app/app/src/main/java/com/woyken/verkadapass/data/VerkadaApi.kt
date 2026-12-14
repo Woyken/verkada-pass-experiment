@@ -211,6 +211,33 @@ class VerkadaApi {
         }
     }
 
+    /** Same registration flow with `BLE_UNLOCK_PUBLIC_KEY_ED25519`. */
+    suspend fun ensureBleKeyRegistered(
+        session: SessionData,
+        publicKeyHex: String,
+        fingerprint: String,
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val existing = listRegisteredKeys(session).getOrElse { emptyList() }
+            if (existing.any { it.fingerprint == fingerprint && it.keyType == BLE_KEY_TYPE }) {
+                return@runCatching false
+            }
+
+            val url = String.format(AUTH_KEYS_URL_TEMPLATE, session.organizationId)
+            val body = buildJsonObject {
+                put("publicKey", publicKeyHex)
+                put("platform", BLE_KEY_PLATFORM)
+                put("version", Build.VERSION.RELEASE ?: "")
+                put("make", Build.MANUFACTURER ?: "")
+                put("model", Build.MODEL ?: "")
+                put("name", Build.MODEL ?: "")
+                put("keyType", BLE_KEY_TYPE)
+            }.toString()
+            post(url, body, session.authHeaders())
+            true
+        }
+    }
+
     /**
      * Best-effort read of the server-side NFC gates so the UI can explain a
      * rejected tap: org `mobileNfcUnlockEnabled` / `mobileNfcFastUnlockEnabled`

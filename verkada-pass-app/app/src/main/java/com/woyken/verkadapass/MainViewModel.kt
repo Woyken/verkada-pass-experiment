@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.woyken.verkadapass.data.BleDiagnostics
+import com.woyken.verkadapass.data.BleKeyStore
 import com.woyken.verkadapass.data.DoorItem
 import com.woyken.verkadapass.data.NfcAccessInfo
 import com.woyken.verkadapass.data.NfcDiagnostics
@@ -17,6 +19,9 @@ import com.woyken.verkadapass.data.SessionData
 import com.woyken.verkadapass.data.SessionStore
 import com.woyken.verkadapass.data.UpdateChecker
 import com.woyken.verkadapass.data.VerkadaApi
+import com.woyken.verkadapass.ble.BlePermissions
+import com.woyken.verkadapass.ble.BleRuntime
+import com.woyken.verkadapass.ble.BleUnlockService
 import com.woyken.verkadapass.nfc.VerkadaNfcService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +42,22 @@ data class NfcUiState(
     val accessInfo: NfcAccessInfo? = null,
 )
 
+data class BleUiState(
+    val available: Boolean = false,
+    val enabled: Boolean = false,
+    val starting: Boolean = false,
+    val registering: Boolean = false,
+    val advertising: Boolean = false,
+    val gattReady: Boolean = false,
+    val registered: Boolean = false,
+    val fingerprint: String? = null,
+    val connectedReader: String? = null,
+    val lastReaderSerial: String? = null,
+    val lastEvent: String? = null,
+    val unlockCount: Int = 0,
+    val message: String? = null,
+)
+
 data class AppUiState(
     val screen: AppScreen = AppScreen.Loading,
     val email: String = "",
@@ -50,6 +71,7 @@ data class AppUiState(
     val unlockedDoorId: String? = null,
     val updateAvailable: RemoteBuild? = null,
     val nfc: NfcUiState = NfcUiState(),
+    val ble: BleUiState = BleUiState(),
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -59,14 +81,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val updateChecker = UpdateChecker(application)
     private val favorites = application.getSharedPreferences("door_favorites", Context.MODE_PRIVATE)
     private val nfcSettings = application.getSharedPreferences("verkada_nfc_settings", Context.MODE_PRIVATE)
+    private val bleSettings =
+        application.getSharedPreferences(BleUnlockService.PREFS, Context.MODE_PRIVATE)
 
     /** HCE support is a package-manager feature, not just an NFC radio. */
     private val nfcAvailable: Boolean =
         application.packageManager.hasSystemFeature(PackageManager.FEATURE_NFC_HOST_CARD_EMULATION)
 
+    private val bleAvailable: Boolean =
+        application.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
+
     private val _state = MutableStateFlow(AppUiState(
         favoriteDoorIds = favorites.getStringSet("door_ids", emptySet())?.toSet() ?: emptySet(),
         nfc = NfcUiState(available = nfcAvailable),
+        ble = BleUiState(available = bleAvailable),
     ))
     val state: StateFlow<AppUiState> = _state
 
@@ -81,9 +109,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sessionStore.save(saved)
                 _state.value = _state.value.copy(screen = AppScreen.DoorList, session = saved, email = saved.email)
                 setupNfc(saved)
+                setupBle(saved)
                 loadDoors(saved)
             } else {
                 applyNfcComponent(enabled = false)
+                BleUnlockService.stop(application)
                 _state.value = _state.value.copy(screen = AppScreen.EmailInput)
             }
         }
@@ -138,6 +168,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             email = session.email,
                         )
                         setupNfc(session)
+                        setupBle(session)
                         loadDoors(session)
                     },
                     onFailure = { e ->
@@ -210,10 +241,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             sessionStore.clear()
             applyNfcComponent(enabled = false)
+            BleUnlockService.stop(getApplication())
+            BleRuntime.reset()
             _state.value = AppUiState(
                 screen = AppScreen.EmailInput,
                 favoriteDoorIds = _state.value.favoriteDoorIds,
                 nfc = NfcUiState(available = nfcAvailable, enabled = false),
+                ble = BleUiState(available = bleAvailable, enabled = false),
             )
         }
     }
@@ -377,6 +411,204 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Some OEMs refuse component toggles while the app is in the
             // background. The service stays enabled; the toggle still governs
             // registration and the UI state.
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Hands-free BLE unlock (reader-as-central -> FD3A GATT peripheral)
+    // ---------------------------------------------------------------------
+
+    fun setBleEnabled(enabled: Boolean) {
+        bleSettings.edit().putBoolean(BleUnlockService.KEY_ENABLED, enabled).apply()
+        _state.value = _state.value.copy(
+            ble = _state.value.ble.copy(
+                enabled = enabled,
+                message = if (enabled) null else "Hands-free unlock is off.",
+            ),
+        )
+        val session = _state.value.session ?: return
+        if (!enabled) {
+            BleUnlockService.stop(getApplication())
+            BleRuntime.update {
+                it.copy(
+                    enabled = false,
+                    starting = false,
+                    advertising = false,
+                    gattReady = false,
+                    connectedAddress = null,
+                )
+            }
+            return
+        }
+        if (!BlePermissions.hasPeripheral(getApplication())) {
+            _state.value = _state.value.copy(
+                ble = _state.value.ble.copy(
+                    message = "Bluetooth advertise/connect permissions are required.",
+                ),
+            )
+            return
+        }
+        startBleService()
+        registerBleKey(session)
+    }
+
+    fun ensureBleService() {
+        val session = _state.value.session ?: return
+        if (!_state.value.ble.enabled) return
+        if (!BlePermissions.hasPeripheral(getApplication())) {
+            _state.value = _state.value.copy(
+                ble = _state.value.ble.copy(
+                    message = "Bluetooth advertise/connect permissions are required.",
+                ),
+            )
+            return
+        }
+        startBleService()
+        if (_state.value.ble.fingerprint == null) {
+            val key = BleKeyStore.getOrCreate(getApplication(), session.userId)
+            _state.value = _state.value.copy(
+                ble = _state.value.ble.copy(fingerprint = key.shortFingerprint),
+            )
+        }
+    }
+
+    fun refreshBleStatus() {
+        val app = getApplication<Application>()
+        val runtime = BleRuntime.state.value
+        val session = _state.value.session
+        val key = session?.let { BleKeyStore.get(app, it.userId) }
+        val lastEvent = BleDiagnostics.lastEvent(app)
+        val unlockCount = BleDiagnostics.unlockCount(app)
+        val current = _state.value.ble
+        val updated = current.copy(
+            starting = runtime.starting,
+            advertising = runtime.advertising,
+            gattReady = runtime.gattReady,
+            connectedReader = runtime.connectedAddress,
+            lastReaderSerial = runtime.lastReaderSerial,
+            lastEvent = lastEvent,
+            unlockCount = unlockCount,
+            fingerprint = key?.shortFingerprint ?: current.fingerprint,
+            registered = key != null && session != null &&
+                BleKeyStore.isRegistered(app, session.userId, key),
+            message = runtime.lastError ?: current.message,
+        )
+        if (updated != current) {
+            _state.value = _state.value.copy(ble = updated)
+        }
+    }
+
+    fun retryBleRegistration() {
+        val session = _state.value.session ?: return
+        registerBleKey(session)
+    }
+
+    fun resetBleKey() {
+        val session = _state.value.session ?: return
+        val app = getApplication<Application>()
+        BleKeyStore.clear(app, session.userId)
+        val key = BleKeyStore.getOrCreate(app, session.userId)
+        _state.value = _state.value.copy(
+            ble = _state.value.ble.copy(
+                fingerprint = key.shortFingerprint,
+                registered = false,
+                message = "Generated a new BLE key.",
+            ),
+        )
+        registerBleKey(session)
+    }
+
+    fun onBlePermissionsDenied() {
+        bleSettings.edit().putBoolean(BleUnlockService.KEY_ENABLED, false).apply()
+        _state.value = _state.value.copy(
+            ble = _state.value.ble.copy(
+                enabled = false,
+                message = "Bluetooth advertise/connect permissions are required.",
+            ),
+        )
+    }
+
+    private fun setupBle(session: SessionData) {
+        val app = getApplication<Application>()
+        val enabled = bleSettings.getBoolean(BleUnlockService.KEY_ENABLED, true)
+        val hasPermissions = BlePermissions.hasPeripheral(app)
+        val key = BleKeyStore.getOrCreate(app, session.userId)
+        _state.value = _state.value.copy(
+            ble = _state.value.ble.copy(
+                available = bleAvailable,
+                enabled = enabled,
+                fingerprint = key.shortFingerprint,
+                registered = BleKeyStore.isRegistered(app, session.userId, key),
+                lastEvent = BleDiagnostics.lastEvent(app),
+                unlockCount = BleDiagnostics.unlockCount(app),
+                message = when {
+                    !bleAvailable -> "This phone does not support Bluetooth LE."
+                    enabled && !hasPermissions -> "Bluetooth advertise/connect permissions are required."
+                    else -> null
+                },
+            ),
+        )
+        if (enabled && hasPermissions) {
+            startBleService()
+            if (!BleKeyStore.isRegistered(app, session.userId, key)) {
+                registerBleKey(session)
+            }
+        }
+    }
+
+    private fun registerBleKey(
+        session: SessionData,
+        knownKey: com.woyken.verkadapass.data.BleKeyPair? = null,
+    ) {
+        if (_state.value.ble.registering) return
+        val app = getApplication<Application>()
+        val key = knownKey ?: BleKeyStore.getOrCreate(app, session.userId)
+        _state.value = _state.value.copy(
+            ble = _state.value.ble.copy(
+                registering = true,
+                fingerprint = key.shortFingerprint,
+                message = null,
+            ),
+        )
+        viewModelScope.launch {
+            val result = api.ensureBleKeyRegistered(session, key.publicKeyHex, key.fingerprint)
+            result.fold(
+                onSuccess = { newlyRegistered ->
+                    BleKeyStore.markRegistered(app, session.userId, key.fingerprint)
+                    _state.value = _state.value.copy(
+                        ble = _state.value.ble.copy(
+                            registering = false,
+                            registered = true,
+                            message = if (newlyRegistered) {
+                                "BLE key registered with Verkada."
+                            } else {
+                                "BLE key already registered."
+                            },
+                        ),
+                    )
+                },
+                onFailure = { error ->
+                    _state.value = _state.value.copy(
+                        ble = _state.value.ble.copy(
+                            registering = false,
+                            registered = BleKeyStore.isRegistered(app, session.userId, key),
+                            message = "BLE key registration failed: ${error.message}",
+                        ),
+                    )
+                },
+            )
+        }
+    }
+
+    private fun startBleService() {
+        try {
+            BleUnlockService.start(getApplication())
+        } catch (error: Throwable) {
+            _state.value = _state.value.copy(
+                ble = _state.value.ble.copy(
+                    message = "Could not start hands-free service: ${error.message}",
+                ),
+            )
         }
     }
 

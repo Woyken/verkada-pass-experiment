@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Lock
@@ -24,6 +25,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.woyken.verkadapass.AppUiState
 import com.woyken.verkadapass.NfcUiState
+import com.woyken.verkadapass.BleUiState
 import com.woyken.verkadapass.data.DoorItem
 import kotlinx.coroutines.delay
 
@@ -44,6 +46,8 @@ fun DoorListScreen(
     onRefreshNfc: () -> Unit = {},
     onRetryNfcRegistration: () -> Unit = {},
     onResetNfcKey: () -> Unit = {},
+    onToggleBle: (Boolean) -> Unit = {},
+    onRefreshBle: () -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
 
@@ -54,6 +58,7 @@ fun DoorListScreen(
     LaunchedEffect(Unit) {
         while (true) {
             onRefreshNfc()
+            onRefreshBle()
             delay(2_000)
         }
     }
@@ -118,6 +123,12 @@ fun DoorListScreen(
                 )
             }
 
+            BleCard(
+                ble = state.ble,
+                hasSession = state.session != null,
+                onToggle = onToggleBle,
+            )
+
             NfcCard(
                 nfc = state.nfc,
                 hasSession = state.session != null,
@@ -173,6 +184,90 @@ fun DoorListScreen(
 }
 
 @Composable
+private fun BleCard(
+    ble: BleUiState,
+    hasSession: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    val status = when {
+        !ble.available -> "This phone does not support Bluetooth LE"
+        !ble.enabled -> "Off - hands-free unlock is disabled"
+        ble.message != null -> ble.message
+        ble.starting -> "Starting Bluetooth service..."
+        ble.connectedReader != null -> "Reader connected: ${ble.connectedReader}"
+        ble.advertising -> "Advertising - hold your phone near the reader"
+        else -> "Preparing Bluetooth service..."
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = if (ble.enabled && (ble.advertising || ble.connectedReader != null)) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+    ) {
+        Column(modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 12.dp, bottom = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Bluetooth, contentDescription = null)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Hands-free unlock", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Hold the phone about 2 cm from the reader; it unlocks automatically.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ble.fingerprint?.let { fingerprint ->
+                        Text(
+                            text = "BLE key $fingerprint",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Switch(
+                    checked = ble.enabled,
+                    onCheckedChange = onToggle,
+                    enabled = ble.available && hasSession,
+                )
+            }
+
+            if (ble.registering) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                )
+            }
+
+            ble.lastEvent?.let { event ->
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                Text(
+                    text = "BLE log - ${ble.unlockCount} unlock(s)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = event,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun NfcCard(
     nfc: NfcUiState,
     hasSession: Boolean,
@@ -181,9 +276,9 @@ private fun NfcCard(
 ) {
     val status = when {
         !nfc.available -> "This phone does not support NFC card emulation"
-        !nfc.enabled -> "Off — tap-to-unlock is disabled"
-        nfc.registering -> "Registering key with Verkada…"
-        nfc.registered -> "Ready — unlock your phone and tap the reader"
+        !nfc.enabled -> "Off - tap-to-unlock is disabled"
+        nfc.registering -> "Registering key with Verkada..."
+        nfc.registered -> "Ready - unlock your phone and tap the reader"
         else -> "Waiting for key registration"
     }
 
@@ -266,7 +361,7 @@ private fun NfcCard(
             nfc.lastEvent?.let { event ->
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 Text(
-                    text = "NFC log · ${nfc.tapCount} tap(s)",
+                    text = "NFC log | ${nfc.tapCount} tap(s)",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -384,3 +479,4 @@ private fun DoorCard(
         }
     }
 }
+

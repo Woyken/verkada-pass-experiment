@@ -5,12 +5,27 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.NFC" />
 
+    <!-- Hands-free unlock: BLE peripheral (reader connects to the phone). -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- HCE is optional: the app still works on devices without NFC. -->
     <uses-feature
         android:name="android.hardware.nfc"
         android:required="false" />
     <uses-feature
         android:name="android.hardware.nfc.hce"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.bluetooth_le"
         android:required="false" />
 
     <application
@@ -113,6 +128,17 @@
             android:name=".widget.UnlockForegroundService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
+
+        <!--
+          Hands-free BLE unlock. Advertises FD3A and serves the FD3A GATT
+          characteristics so the reader can connect, write its key+serial and
+          read the unlock payload while the app is in the background.
+        -->
+        <service
+            android:name=".ble.BleUnlockService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"
+            android:stopWithTask="false" />
 
         <!--
           Host Card Emulation endpoint. Disabled until the user enables NFC in

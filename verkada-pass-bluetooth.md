@@ -4,6 +4,12 @@
 
 These notes cover Bluetooth-based door access for a company setup where NFC is disabled and Bluetooth unlock is enabled.
 
+> **Implemented and live-confirmed:** the peripheral/hands-free path is now
+> implemented in `verkada-pass-app` and was verified against a DML reader
+> (2026-12-14). See [verkada-pass-handsfree-ble.md](verkada-pass-handsfree-ble.md)
+> for the final implementation, GATT payload, and service lifecycle. The
+> historical notes below remain as the reverse-engineering record.
+
 ## High-level conclusion
 
 The app supports **two distinct BLE unlock modes**:

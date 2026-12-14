@@ -7,6 +7,7 @@ This folder contains the implementation-focused findings from reversing `com.ver
 - [verkada-pass-auth-and-login.md](verkada-pass-auth-and-login.md) - magic-link login flow, credential storage, auth headers, shard behavior
 - [verkada-pass-door-access-api.md](verkada-pass-door-access-api.md) - door list and remote unlock API contract
 - [verkada-pass-bluetooth.md](verkada-pass-bluetooth.md) - Bluetooth unlock architecture, permissions, BLE handshake details
+- [verkada-pass-handsfree-ble.md](verkada-pass-handsfree-ble.md) - working hands-free BLE peripheral (FD3A GATT) implementation and live result
 - [verkada-pass-nfc.md](verkada-pass-nfc.md) - NFC HCE unlock: AID, APDU state machine, X25519/HMAC crypto, key registration
 - [verkada-external-references.md](verkada-external-references.md) - what the external Verkada projects confirmed and what was not relevant to Pass
 
