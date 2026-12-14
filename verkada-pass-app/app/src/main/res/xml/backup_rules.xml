@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The NFC private key must not be cloned to another device through cloud backup
+  or device transfer: the reader trusts a key as a device credential. Exclude
+  the key store; a restored install generates and registers a fresh keypair.
+-->
+<full-backup-content>
+    <exclude
+        domain="sharedpref"
+        path="verkada_nfc_keys.xml" />
+</full-backup-content>

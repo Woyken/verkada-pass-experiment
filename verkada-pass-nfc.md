@@ -175,6 +175,26 @@ Fingerprint = `hex(SHA-256(lowercaseHexPublicKeyString))`.
 The reader receives registered keys from the Verkada backend, so a new key can
 take a few seconds (or a reader sync cycle) before a tap is accepted.
 
+The official app auto-registers when
+`user.nfcAccessAllowed && (org.mobileNfcUnlockEnabled || org.mobileNfcFastUnlockEnabled)`
+(no expiry, no retry loop; the next launch retries). This app attempts
+registration whenever the in-app NFC toggle is on and shows the server response
+plus the org/user flags it could read, which makes a disabled org easy to spot.
+
+### Security notes
+
+- The official app keeps the X25519 private key in `EncryptedSharedPreferences`
+  with an Android Keystore master key. This app uses a private preference file
+  and **excludes it from cloud backup and device transfer**
+  (`backup_rules.xml` / `data_extraction_rules.xml`): the NFC key is a device
+  credential and must not be cloned to another phone. A restored install
+  generates and registers a fresh keypair.
+- The protocol has no phone-side nonce or replay counter; the HMAC covers the
+  reader serial and the reader public key is static per tap. That is the
+  official design — freshness is the reader's responsibility.
+- No NFC telemetry is sent after a tap. The reader/cloud is the only party that
+  learns about it (the official app only vibrates/notifies locally).
+
 ## Implementation map
 
 | File | Purpose |
