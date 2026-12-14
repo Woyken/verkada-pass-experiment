@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.woyken.verkadapass.ble.BlePermissions
+import com.woyken.verkadapass.ble.NearbyPermissions
 import com.woyken.verkadapass.ui.DoorListScreen
 import com.woyken.verkadapass.ui.EmailInputScreen
 import com.woyken.verkadapass.ui.MagicLinkInputScreen
@@ -48,7 +49,13 @@ class MainActivity : ComponentActivity() {
                     viewModel.onBlePermissionsDenied()
                 }
             }
+            val nearbyPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions(),
+            ) {
+                viewModel.onNearbyPermissionsChanged()
+            }
             var requestedBlePermissions by rememberSaveable { mutableStateOf(false) }
+            var requestedNearbyPermissions by rememberSaveable { mutableStateOf(false) }
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val state by viewModel.state.collectAsState()
@@ -60,6 +67,16 @@ class MainActivity : ComponentActivity() {
                         ) {
                             requestedBlePermissions = true
                             blePermissionLauncher.launch(BlePermissions.required())
+                        }
+                    }
+
+                    LaunchedEffect(state.screen) {
+                        if (state.screen == AppScreen.DoorList &&
+                            !NearbyPermissions.has(this@MainActivity) &&
+                            !requestedNearbyPermissions
+                        ) {
+                            requestedNearbyPermissions = true
+                            nearbyPermissionLauncher.launch(NearbyPermissions.required())
                         }
                     }
 
@@ -108,6 +125,8 @@ class MainActivity : ComponentActivity() {
                                 onRefreshBle = viewModel::refreshBleStatus,
                                 onRetryBle = viewModel::retryBleRegistration,
                                 onResetBleKey = viewModel::resetBleKey,
+                                onStartNearby = viewModel::onStartNearbyScan,
+                                onStopNearby = viewModel::onStopNearbyScan,
                             )
                         }
                         AppScreen.TileSettings -> {

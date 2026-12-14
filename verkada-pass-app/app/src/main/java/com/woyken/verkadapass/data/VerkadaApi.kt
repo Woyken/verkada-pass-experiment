@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -127,11 +128,17 @@ class VerkadaApi {
             val doors = unlockables["doors"]?.jsonArray ?: throw RuntimeException("No doors array")
             doors.map { element ->
                 val door = element.jsonObject
+                val readerSerials = door["readerPeripherals"]?.jsonArray?.mapNotNull { peripheral ->
+                    peripheral.jsonObject["serialNumber"]?.jsonPrimitive?.contentOrNull
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                } ?: emptyList()
                 DoorItem(
                     accessPointId = (door["doorId"] ?: door["accessPointId"] ?: door["id"])
                         ?.jsonPrimitive?.content ?: "",
                     name = door["name"]?.jsonPrimitive?.content ?: "Unknown Door",
                     location = door["location"]?.jsonPrimitive?.content ?: "",
+                    readerSerials = readerSerials,
                 )
             }
         }

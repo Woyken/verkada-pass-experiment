@@ -380,6 +380,13 @@ Both `z2=true` (nearby) and `z2=false` (mobile) land in **the same case 4 handle
 - When a door appears here, button tap uses `unlockMethod: "nearby"` → **this is what unlocks the door at this org**
 - Both the regular list and the "Nearby Doors" section can be visible at the same time
 
+Implemented in `verkada-pass-app` as a foreground-only iBeacon scan (door list
+visible only): maps `readerPeripherals[].serialNumber` to `(major, minor)`,
+shows a nearby indicator left of Unlock, and pins matching doors below
+favorites for the local day. The group is name-sorted when the door list loads;
+new discoveries are debounced (2.5 s) and appended so existing rows do not
+reshuffle mid-tap. It never triggers an unlock or HTTP call by itself.
+
 ### DML reader button-tap experience (corrected understanding)
 
 The user observes: open app → few seconds → door appears with BLE icon → "Nearby Doors" section appears → tap button → door unlocks fast.

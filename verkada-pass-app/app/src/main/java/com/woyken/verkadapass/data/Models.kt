@@ -23,6 +23,7 @@ data class DoorItem(
     val accessPointId: String,
     val name: String,
     val location: String = "",
+    val readerSerials: List<String> = emptyList(),
 )
 
 @Serializable

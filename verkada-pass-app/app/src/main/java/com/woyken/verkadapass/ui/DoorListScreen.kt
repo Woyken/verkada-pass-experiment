@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Bluetooth
@@ -11,6 +12,7 @@ import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -25,10 +27,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
 import com.woyken.verkadapass.AppUiState
 import com.woyken.verkadapass.BleUiState
 import com.woyken.verkadapass.data.DoorItem
+import com.woyken.verkadapass.data.sortDoors
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -48,6 +52,8 @@ fun DoorListScreen(
     onRefreshBle: () -> Unit = {},
     onRetryBle: () -> Unit = {},
     onResetBleKey: () -> Unit = {},
+    onStartNearby: () -> Unit = {},
+    onStopNearby: () -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showBleSheet by remember { mutableStateOf(false) }
@@ -65,6 +71,30 @@ fun DoorListScreen(
             }
         }
     }
+
+    // Scan for reader iBeacons only while the door list is on screen.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> onStartNearby()
+                Lifecycle.Event.ON_PAUSE -> onStopNearby()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            onStartNearby()
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            onStopNearby()
+        }
+    }
+
+    val sortedDoors = remember(state.doors, state.favoriteDoorIds, state.nearbyDoorIds) {
+        sortDoors(state.doors, state.favoriteDoorIds, state.nearbyDoorIds)
+    }
+    val nearbyDoorIds = remember(state.nearbyDoorIds) { state.nearbyDoorIds.toSet() }
 
     Scaffold(
         topBar = {
@@ -157,10 +187,11 @@ fun DoorListScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(state.doors.sortedByDescending { it.accessPointId in state.favoriteDoorIds }, key = { it.accessPointId }) { door ->
+                    items(sortedDoors, key = { it.accessPointId }) { door ->
                         DoorCard(
                             door = door,
                             isFavorite = door.accessPointId in state.favoriteDoorIds,
+                            isNearby = door.accessPointId in nearbyDoorIds,
                             onToggleFavorite = { onToggleFavorite(door) },
                             isUnlocking = state.unlockingDoorId == door.accessPointId,
                             isUnlocked = state.unlockedDoorId == door.accessPointId,
@@ -453,6 +484,7 @@ private fun UpdateBanner(
 private fun DoorCard(
     door: DoorItem,
     isFavorite: Boolean,
+    isNearby: Boolean,
     onToggleFavorite: () -> Unit,
     isUnlocking: Boolean,
     isUnlocked: Boolean,
@@ -494,6 +526,23 @@ private fun DoorCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+            if (isNearby) {
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.NearMe,
+                            contentDescription = "Nearby",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.width(12.dp))

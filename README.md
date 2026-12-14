@@ -18,6 +18,7 @@ A clean third-party Android app (`verkada-pass-app/`) that reproduces the Verkad
 - Session persistence — skip login on next launch
 - Door list with one-tap unlock
 - **Hands-free BLE unlock** — hold the phone ~2 cm from the reader; the app advertises FD3A and serves the unlock GATT exchange in a background service
+- **Nearby doors** — a reader's iBeacon marks its door with a nearby icon and pins it below favorites for the rest of the day; scanning runs only while the door list is open
 - **Home screen widget** — 1×1 widget per door, tap to unlock
 - **Quick Settings tiles** — up to 4 tiles, each assigned to a door
 
@@ -25,7 +26,7 @@ A clean third-party Android app (`verkada-pass-app/`) that reproduces the Verkad
 1. Install the APK from the release link above
 2. Open the app → enter your work email → wait for the magic-link email
 3. Copy the full magic-link URL and paste it into the app
-4. Doors load automatically
+4. Doors load automatically; grant nearby-devices/location when prompted so nearby reader beacons can mark close doors
 5. Tap the Bluetooth indicator in the top bar, enable **Hands-free unlock**, and grant the Bluetooth advertise/connect permission; hold the phone ~2 cm from the reader (off by default)
 
 ### Widget & Tiles
