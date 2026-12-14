@@ -32,7 +32,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.woyken.verkadapass.AppUiState
 import com.woyken.verkadapass.BleUiState
 import com.woyken.verkadapass.data.DoorItem
-import com.woyken.verkadapass.data.sortDoors
+import com.woyken.verkadapass.data.buildBuildingSections
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,8 +91,8 @@ fun DoorListScreen(
         }
     }
 
-    val sortedDoors = remember(state.doors, state.favoriteDoorIds, state.nearbyGroups) {
-        sortDoors(state.doors, state.favoriteDoorIds, state.nearbyGroups)
+    val buildingSections = remember(state.doors, state.favoriteDoorIds, state.nearbyGroups) {
+        buildBuildingSections(state.doors, state.favoriteDoorIds, state.nearbyGroups)
     }
     val liveNearbyDoorIds = state.liveNearbyDoorIds
 
@@ -185,18 +185,28 @@ fun DoorListScreen(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(sortedDoors, key = { it.accessPointId }) { door ->
-                        DoorCard(
-                            door = door,
-                            isFavorite = door.accessPointId in state.favoriteDoorIds,
-                            isNearby = door.accessPointId in liveNearbyDoorIds,
-                            onToggleFavorite = { onToggleFavorite(door) },
-                            isUnlocking = state.unlockingDoorId == door.accessPointId,
-                            isUnlocked = state.unlockedDoorId == door.accessPointId,
-                            onUnlock = { onUnlock(door) },
-                        )
+                    buildingSections.forEach { building ->
+                        item(key = "building:${building.buildingId}") {
+                            BuildingHeader(building.buildingName)
+                        }
+                        building.floors.forEach { floor ->
+                            item(key = "floor:${building.buildingId}:${floor.floorId}") {
+                                FloorHeader(floor.floorName)
+                            }
+                            items(floor.doors, key = { it.accessPointId }) { door ->
+                                DoorCard(
+                                    door = door,
+                                    isFavorite = door.accessPointId in state.favoriteDoorIds,
+                                    isNearby = door.accessPointId in liveNearbyDoorIds,
+                                    onToggleFavorite = { onToggleFavorite(door) },
+                                    isUnlocking = state.unlockingDoorId == door.accessPointId,
+                                    isUnlocked = state.unlockedDoorId == door.accessPointId,
+                                    onUnlock = { onUnlock(door) },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -478,6 +488,26 @@ private fun UpdateBanner(
             }
         }
     }
+}
+
+@Composable
+private fun BuildingHeader(name: String) {
+    Text(
+        text = name,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp),
+    )
+}
+
+@Composable
+private fun FloorHeader(name: String) {
+    Text(
+        text = name,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, end = 4.dp),
+    )
 }
 
 @Composable

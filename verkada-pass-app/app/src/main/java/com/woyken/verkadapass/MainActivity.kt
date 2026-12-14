@@ -133,6 +133,8 @@ class MainActivity : ComponentActivity() {
                             TileSettingsScreen(
                                 doors = state.doors,
                                 onBack = viewModel::navigateBack,
+                                favoriteDoorIds = state.favoriteDoorIds,
+                                nearbyGroups = state.nearbyGroups,
                             )
                         }
                     }

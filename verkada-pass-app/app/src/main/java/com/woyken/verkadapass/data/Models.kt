@@ -26,6 +26,10 @@ data class DoorItem(
     val readerSerials: List<String> = emptyList(),
     val floorId: String = "",
     val accessControllerId: String = "",
+    val buildingId: String = "",
+    val buildingName: String = "",
+    val floorName: String = "",
+    val floorSortOrder: Int = 0,
 )
 
 @Serializable

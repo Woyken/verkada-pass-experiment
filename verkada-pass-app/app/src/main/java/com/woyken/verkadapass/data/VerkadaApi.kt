@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.double
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -16,6 +17,7 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
 
 class VerkadaApi {
 
@@ -27,7 +29,18 @@ class VerkadaApi {
         private const val ACCESS_POINTS_URL = "https://vcerberus.command.verkada.com/access/v2/user/pass/unlockables/1"
         private const val UNLOCK_URL_TEMPLATE = "https://vcerberus.command.verkada.com/access/v2/user/virtual_device/%s/unlock"
         private const val AUTH_KEYS_URL_TEMPLATE = "https://vcerberus.command.verkada.com/%s/keys"
+        private const val APP_INIT_URL = "https://vappinit.command.verkada.com/app/v2/init"
+
+        /** Cache only building/floor names per org; never the rest of app-init. */
+        private val placeCache = ConcurrentHashMap<String, Map<String, DoorPlace>>()
     }
+
+    private data class DoorPlace(
+        val buildingId: String,
+        val buildingName: String,
+        val floorName: String,
+        val sortOrder: Int,
+    )
 
     data class MagicLinkParams(
         val magicToken: String,
@@ -117,8 +130,45 @@ class VerkadaApi {
         }
     }
 
+    /**
+     * Building/floor names from app-init. Only `buildings` and `floors` are
+     * extracted; the response also contains org data that is deliberately not
+     * kept.
+     */
+    private fun fetchPlaces(session: SessionData): Map<String, DoorPlace> {
+        placeCache[session.organizationId]?.let { return it }
+        val responseBody = post(APP_INIT_URL, "{}", session.authHeaders())
+        val obj = json.parseToJsonElement(responseBody).jsonObject
+        val buildingNames = obj["buildings"]?.jsonArray?.mapNotNull { element ->
+            val building = element.jsonObject
+            val id = building["buildingId"]?.jsonPrimitive?.contentOrNull
+                ?: return@mapNotNull null
+            val name = building["name"]?.jsonPrimitive?.contentOrNull ?: ""
+            id to name
+        }?.toMap() ?: emptyMap()
+        val floors = obj["floors"]?.jsonArray?.mapNotNull { element ->
+            val floor = element.jsonObject
+            val floorId = floor["floorId"]?.jsonPrimitive?.contentOrNull
+                ?: return@mapNotNull null
+            val buildingId = floor["buildingId"]?.jsonPrimitive?.contentOrNull ?: ""
+            val name = floor["name"]?.jsonPrimitive?.contentOrNull ?: ""
+            val sortOrder = floor["sortOrder"]?.jsonPrimitive?.intOrNull ?: 0
+            floorId to DoorPlace(
+                buildingId = buildingId,
+                buildingName = buildingNames[buildingId] ?: "",
+                floorName = name,
+                sortOrder = sortOrder,
+            )
+        }?.toMap() ?: emptyMap()
+        if (floors.isNotEmpty()) {
+            placeCache[session.organizationId] = floors
+        }
+        return floors
+    }
+
     suspend fun listDoors(session: SessionData): Result<List<DoorItem>> = withContext(Dispatchers.IO) {
         runCatching {
+            val places = runCatching { fetchPlaces(session) }.getOrDefault(emptyMap())
             val body = """{"organizationId":"${session.organizationId}"}"""
             val headers = session.authHeaders()
             val responseBody = post(ACCESS_POINTS_URL, body, headers)
@@ -133,14 +183,20 @@ class VerkadaApi {
                         ?.trim()
                         ?.takeIf { it.isNotEmpty() }
                 } ?: emptyList()
+                val floorId = door["floorId"]?.jsonPrimitive?.contentOrNull ?: ""
+                val place = places[floorId]
                 DoorItem(
                     accessPointId = (door["doorId"] ?: door["accessPointId"] ?: door["id"])
                         ?.jsonPrimitive?.content ?: "",
                     name = door["name"]?.jsonPrimitive?.content ?: "Unknown Door",
                     location = door["location"]?.jsonPrimitive?.content ?: "",
                     readerSerials = readerSerials,
-                    floorId = door["floorId"]?.jsonPrimitive?.contentOrNull ?: "",
+                    floorId = floorId,
                     accessControllerId = door["accessControllerId"]?.jsonPrimitive?.contentOrNull ?: "",
+                    buildingId = place?.buildingId ?: "",
+                    buildingName = place?.buildingName ?: "",
+                    floorName = place?.floorName ?: "",
+                    floorSortOrder = place?.sortOrder ?: 0,
                 )
             }
         }

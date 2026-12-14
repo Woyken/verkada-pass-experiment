@@ -83,29 +83,122 @@ fun activateNearbyHistory(
     return NearbyHistory(updated + untouched)
 }
 
+data class FloorSection(
+    val floorId: String,
+    val floorName: String,
+    val floorSortOrder: Int,
+    val doors: List<DoorItem>,
+)
+
+data class BuildingSection(
+    val buildingId: String,
+    val buildingName: String,
+    val floors: List<FloorSection>,
+)
+
+private fun displayFloorName(raw: String): String {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.isEmpty() -> "Other floor"
+        trimmed.all { it.isDigit() } -> "Floor $trimmed"
+        else -> trimmed
+    }
+}
+
 /**
- * Door ordering: favorites first (API order), then the persistent nearby
- * groups in recency order (doors sorted by name within each group), then all
- * remaining doors in their original order. Each door appears once.
+ * All views group doors by building, then floor. Buildings and floors that
+ * have been visited nearby (in [nearbyGroups] recency order) come first;
+ * remaining buildings/floors follow alphabetically. Within a floor, favorites
+ * sort first and then doors sort by name.
  */
-fun sortDoors(
+fun buildBuildingSections(
     doors: List<DoorItem>,
     favoriteIds: Set<String>,
     nearbyGroups: List<List<String>>,
-): List<DoorItem> {
-    val favorites = doors.filter { it.accessPointId in favoriteIds }
-    val emitted = favorites.map { it.accessPointId }.toMutableSet()
-    val byId = doors.associateBy { it.accessPointId }
-    val result = ArrayList<DoorItem>(doors.size)
-    result.addAll(favorites)
-    for (group in nearbyGroups) {
-        val groupDoors = group.mapNotNull { byId[it] }
-            .filter { emitted.add(it.accessPointId) }
-            .sortedWith { a, b -> a.name.compareTo(b.name, ignoreCase = true) }
-        result.addAll(groupDoors)
+): List<BuildingSection> {
+    if (doors.isEmpty()) return emptyList()
+    val nearbyRank = HashMap<String, Int>()
+    nearbyGroups.forEachIndexed { index, group ->
+        group.forEach { doorId -> nearbyRank.putIfAbsent(doorId, index) }
     }
+    val names = doors.associate {
+        it.accessPointId to it.name.lowercase(Locale.ROOT)
+    }
+
+    val buildingNames = HashMap<String, String>()
+    val floorMeta = HashMap<String, DoorItem>()
+    val floorRanks = HashMap<String, Int>()
+    val grouped = LinkedHashMap<String, LinkedHashMap<String, MutableList<DoorItem>>>()
+
     for (door in doors) {
-        if (emitted.add(door.accessPointId)) result.add(door)
+        val buildingKey = door.buildingId.ifBlank { "unknown" }
+        val floorKey = door.floorId.ifBlank { "door:" + door.accessPointId }
+        buildingNames.putIfAbsent(
+            buildingKey,
+            door.buildingName.ifBlank { "Other building" },
+        )
+        floorMeta.putIfAbsent(floorKey, door)
+        grouped.getOrPut(buildingKey) { LinkedHashMap() }
+            .getOrPut(floorKey) { mutableListOf() }
+            .add(door)
+        nearbyRank[door.accessPointId]?.let { rank ->
+            val current = floorRanks[floorKey]
+            if (current == null || rank < current) floorRanks[floorKey] = rank
+        }
     }
-    return result
+
+    val buildingRank = HashMap<String, Int>()
+    for ((buildingKey, floors) in grouped) {
+        for (floorKey in floors.keys) {
+            val rank = floorRanks[floorKey] ?: continue
+            val current = buildingRank[buildingKey]
+            if (current == null || rank < current) buildingRank[buildingKey] = rank
+        }
+    }
+
+    return grouped.map { (buildingKey, floors) ->
+        val floorSections = floors.map { (floorKey, floorDoors) ->
+            val meta = floorMeta.getValue(floorKey)
+            FloorSection(
+                floorId = floorKey,
+                floorName = displayFloorName(meta.floorName),
+                floorSortOrder = meta.floorSortOrder,
+                doors = floorDoors.sortedWith { a, b ->
+                    val aFavorite = a.accessPointId in favoriteIds
+                    val bFavorite = b.accessPointId in favoriteIds
+                    if (aFavorite != bFavorite) {
+                        if (aFavorite) -1 else 1
+                    } else {
+                        (names[a.accessPointId] ?: a.accessPointId)
+                            .compareTo(names[b.accessPointId] ?: b.accessPointId)
+                    }
+                },
+            )
+        }.sortedWith { a, b ->
+            val rankA = floorRanks[a.floorId] ?: Int.MAX_VALUE
+            val rankB = floorRanks[b.floorId] ?: Int.MAX_VALUE
+            if (rankA != rankB) {
+                rankA.compareTo(rankB)
+            } else if (a.floorSortOrder != b.floorSortOrder) {
+                a.floorSortOrder.compareTo(b.floorSortOrder)
+            } else {
+                val byName = a.floorName.compareTo(b.floorName, ignoreCase = true)
+                if (byName != 0) byName else a.floorId.compareTo(b.floorId)
+            }
+        }
+        BuildingSection(
+            buildingId = buildingKey,
+            buildingName = buildingNames[buildingKey] ?: "Other building",
+            floors = floorSections,
+        )
+    }.sortedWith { a, b ->
+        val rankA = buildingRank[a.buildingId] ?: Int.MAX_VALUE
+        val rankB = buildingRank[b.buildingId] ?: Int.MAX_VALUE
+        if (rankA != rankB) {
+            rankA.compareTo(rankB)
+        } else {
+            val byName = a.buildingName.compareTo(b.buildingName, ignoreCase = true)
+            if (byName != 0) byName else a.buildingId.compareTo(b.buildingId)
+        }
+    }
 }

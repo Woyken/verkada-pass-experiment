@@ -53,24 +53,64 @@ class NearbyBeaconTest {
     }
 
     private val doors = listOf(
-        DoorItem("zeta", "Zeta", floorId = "f3"),
-        DoorItem("bravo", "Bravo", floorId = "f1"),
-        DoorItem("delta", "Delta", floorId = "f2"),
-        DoorItem("alpha", "Alpha", floorId = "f1"),
-        DoorItem("charlie", "Charlie", floorId = "f2"),
-        DoorItem("echo", "Echo", floorId = "f3"),
+        DoorItem("zeta", "Zeta", floorId = "f3", buildingId = "b2", buildingName = "Beta House", floorName = "3"),
+        DoorItem("bravo", "Bravo", floorId = "f1", buildingId = "b1", buildingName = "Alpha House", floorName = "2"),
+        DoorItem("delta", "Delta", floorId = "f2", buildingId = "b2", buildingName = "Beta House", floorName = "1"),
+        DoorItem("alpha", "Alpha", floorId = "f1", buildingId = "b1", buildingName = "Alpha House", floorName = "2"),
+        DoorItem("charlie", "Charlie", floorId = "f2", buildingId = "b2", buildingName = "Beta House", floorName = "1"),
+        DoorItem("echo", "Echo", floorId = "f3", buildingId = "b2", buildingName = "Beta House", floorName = "3"),
     )
 
     @Test
-    fun sortDoorsPutsFavoritesFirstThenGroupsByNameThenOriginalOrder() {
-        val sorted = sortDoors(
+    fun buildingSectionsGroupByBuildingAndFloorWithFavoritesFirstByName() {
+        val sections = buildBuildingSections(
             doors = doors,
-            favoriteIds = setOf("bravo", "alpha"),
-            nearbyGroups = listOf(listOf("delta", "charlie")),
+            favoriteIds = setOf("bravo"),
+            nearbyGroups = emptyList(),
+        )
+        assertEquals(listOf("Alpha House", "Beta House"), sections.map { it.buildingName })
+        assertEquals(
+            listOf("Floor 2"),
+            sections[0].floors.map { it.floorName },
+        )
+        // Favorite first, then alphabetical inside the floor.
+        assertEquals(
+            listOf("bravo", "alpha"),
+            sections[0].floors[0].doors.map { it.accessPointId },
         )
         assertEquals(
-            listOf("bravo", "alpha", "charlie", "delta", "zeta", "echo"),
-            sorted.map { it.accessPointId },
+            listOf("Floor 1", "Floor 3"),
+            sections[1].floors.map { it.floorName },
+        )
+        assertEquals(
+            listOf("charlie", "delta"),
+            sections[1].floors[0].doors.map { it.accessPointId },
+        )
+        assertEquals(
+            listOf("echo", "zeta"),
+            sections[1].floors[1].doors.map { it.accessPointId },
+        )
+    }
+
+    @Test
+    fun visitedBuildingSectionMovesToTopBeforeAlphabeticalOrder() {
+        val sections = buildBuildingSections(
+            doors = doors,
+            favoriteIds = emptySet(),
+            nearbyGroups = listOf(listOf("delta")),
+        )
+        assertEquals(listOf("Beta House", "Alpha House"), sections.map { it.buildingName })
+        assertEquals(
+            listOf("Floor 1", "Floor 3"),
+            sections[0].floors.map { it.floorName },
+        )
+        assertEquals(
+            listOf("charlie", "delta"),
+            sections[0].floors[0].doors.map { it.accessPointId },
+        )
+        assertEquals(
+            listOf("Floor 2"),
+            sections[1].floors.map { it.floorName },
         )
     }
 
