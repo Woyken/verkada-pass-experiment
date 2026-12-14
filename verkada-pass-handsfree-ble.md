@@ -52,7 +52,7 @@ removed. It is a separate path from hands-free BLE.
 | `ble/BleUnlockService.kt` | foreground `connectedDevice` service, key registration, BT state handling, advertising retry |
 | `ble/BlePermissions.kt` | advertise/connect runtime permissions |
 | `MainViewModel.kt` | BLE toggle, key status, retry/reset, live status |
-| `ui/DoorListScreen.kt` | "Hands-free unlock" card with key fingerprint, advertising/connected state, last event |
+| `ui/DoorListScreen.kt` | top-bar Bluetooth status indicator; tapping opens a sheet with the toggle, live service/reader state, key fingerprint, last event, retry/reset |
 
 ### Service behavior
 
@@ -99,8 +99,11 @@ adb shell run-as com.woyken.verkadapass cat shared_prefs/verkada_ble_diagnostics
 adb shell dumpsys bluetooth_manager | Select-String "GATT|Advertis|FD3A"
 ```
 
-The UI card shows the key fingerprint, advertising/connected state, and the
-last event (including the reader serial and payload result).
+The top-bar Bluetooth indicator shows whether the service is active (dot and
+primary tint) or off/inactive (muted, slashed icon). Tapping it opens a sheet
+with the on/off switch, service/advertising/GATT/reader state, key fingerprint
+and registration status, unlock count, last event, registration retry, and
+key reset.
 
 ## Android requirements
 

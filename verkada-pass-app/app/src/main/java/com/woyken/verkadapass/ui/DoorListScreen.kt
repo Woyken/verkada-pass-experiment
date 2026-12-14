@@ -7,8 +7,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Refresh
@@ -20,8 +20,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.woyken.verkadapass.AppUiState
 import com.woyken.verkadapass.BleUiState
 import com.woyken.verkadapass.data.DoorItem
@@ -46,14 +50,19 @@ fun DoorListScreen(
     onResetBleKey: () -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
+    var showBleSheet by remember { mutableStateOf(false) }
+    val bleSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     LaunchedEffect(Unit) { onCheckForUpdate() }
 
-    // Poll the BLE service diagnostics while the door list is visible.
-    LaunchedEffect(Unit) {
-        while (true) {
-            onRefreshBle()
-            delay(2_000)
+    // Poll the BLE service diagnostics only while the door list is resumed.
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                onRefreshBle()
+                delay(2_000)
+            }
         }
     }
 
@@ -62,6 +71,13 @@ fun DoorListScreen(
             TopAppBar(
                 title = { Text("Doors") },
                 actions = {
+                    BleStatusButton(
+                        ble = state.ble,
+                        onClick = {
+                            onRefreshBle()
+                            showBleSheet = true
+                        },
+                    )
                     IconButton(onClick = onRefresh) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                     }
@@ -89,13 +105,6 @@ fun DoorListScreen(
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Reset BLE key") },
-                                onClick = {
-                                    showMenu = false
-                                    onResetBleKey()
-                                },
-                            )
-                            DropdownMenuItem(
                                 text = { Text("Logout") },
                                 onClick = {
                                     showMenu = false
@@ -116,13 +125,6 @@ fun DoorListScreen(
                     onDismiss = onDismissUpdate,
                 )
             }
-
-            BleCard(
-                ble = state.ble,
-                hasSession = state.session != null,
-                onToggle = onToggleBle,
-                onRetry = onRetryBle,
-            )
 
             if (state.error != null) {
                 Snackbar(
@@ -169,99 +171,247 @@ fun DoorListScreen(
             }
         }
     }
+
+    if (showBleSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showBleSheet = false },
+            sheetState = bleSheetState,
+        ) {
+            BleStatusSheet(
+                ble = state.ble,
+                hasSession = state.session != null,
+                onToggle = onToggleBle,
+                onRetry = onRetryBle,
+                onReset = onResetBleKey,
+            )
+        }
+    }
+}
+
+private fun bleStatusText(ble: BleUiState): String = when {
+    !ble.available -> "This phone does not support Bluetooth LE"
+    !ble.enabled -> "Off - hands-free unlock is disabled"
+    ble.message != null -> ble.message
+    ble.starting -> "Starting Bluetooth service..."
+    ble.enabled && !ble.running -> "Hands-free service is stopped"
+    !ble.gattReady -> "Preparing GATT server..."
+    ble.connectedReader != null -> "Reader connected: ${ble.connectedReader}"
+    ble.advertising && !ble.registered -> "Advertising - key registration pending"
+    ble.advertising -> "Advertising - hold your phone near the reader"
+    else -> "Waiting for Bluetooth..."
+}
+
+private fun bleServiceLabel(ble: BleUiState): String = when {
+    !ble.available -> "Unsupported"
+    !ble.enabled -> "Off"
+    ble.starting -> "Starting..."
+    ble.running -> "Running"
+    else -> "Stopped"
 }
 
 @Composable
-private fun BleCard(
+private fun BleStatusButton(
+    ble: BleUiState,
+    onClick: () -> Unit,
+) {
+    val active = ble.available && ble.enabled && ble.running &&
+        ble.advertising && ble.gattReady && ble.registered
+    val connected = ble.available && ble.enabled && ble.registered && ble.connectedReader != null
+    val warning = ble.available && ble.enabled && !active && !connected
+    val off = !ble.available || !ble.enabled
+    val iconTint = when {
+        off -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+        warning -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val dotColor = when {
+        connected || active -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.tertiary
+    }
+    IconButton(onClick = onClick) {
+        BadgedBox(
+            badge = {
+                if (!off) {
+                    Badge(containerColor = dotColor)
+                }
+            },
+        ) {
+            Icon(
+                imageVector = if (off) Icons.Default.BluetoothDisabled else Icons.Default.Bluetooth,
+                contentDescription = "Hands-free unlock: ${bleStatusText(ble)}",
+                tint = iconTint,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BleStatusSheet(
     ble: BleUiState,
     hasSession: Boolean,
     onToggle: (Boolean) -> Unit,
     onRetry: () -> Unit,
+    onReset: () -> Unit,
 ) {
-    val status = when {
-        !ble.available -> "This phone does not support Bluetooth LE"
-        !ble.enabled -> "Off - hands-free unlock is disabled"
-        ble.message != null -> ble.message
-        ble.starting -> "Starting Bluetooth service..."
-        ble.enabled && !ble.running -> "Hands-free service is stopped"
-        !ble.gattReady -> "Preparing GATT server..."
-        ble.connectedReader != null -> "Reader connected: ${ble.connectedReader}"
-        ble.advertising && !ble.registered -> "Advertising - key registration pending"
-        ble.advertising -> "Advertising - hold your phone near the reader"
-        else -> "Waiting for Bluetooth..."
+    var confirmReset by remember { mutableStateOf(false) }
+    val status = bleStatusText(ble)
+    val statusColor = when {
+        !ble.available || !ble.enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+        ble.message != null -> MaterialTheme.colorScheme.error
+        ble.enabled && !ble.running -> MaterialTheme.colorScheme.error
+        ble.enabled && !ble.registered && !ble.registering -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    Surface(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp),
-        shape = MaterialTheme.shapes.medium,
-        color = if (ble.enabled && (ble.advertising || ble.connectedReader != null)) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant
-        },
+            .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Column(modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 12.dp, bottom = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Bluetooth, contentDescription = null)
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Hands-free unlock", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        text = status,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = "Hold the phone about 2 cm from the reader; it unlocks automatically.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    ble.fingerprint?.let { fingerprint ->
-                        Text(
-                            text = "BLE key $fingerprint" + if (ble.registered) "" else " (unregistered)",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                Switch(
-                    checked = ble.enabled,
-                    onCheckedChange = onToggle,
-                    enabled = ble.available && hasSession,
-                )
-            }
-
-            if (ble.registering) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                )
-            }
-
-            if (ble.enabled && ble.available && !ble.registered && !ble.registering) {
-                TextButton(onClick = onRetry) {
-                    Text("Retry key registration")
-                }
-            }
-
-            ble.lastEvent?.let { event ->
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = if (ble.enabled) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
+                contentDescription = null,
+                tint = if (ble.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(28.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Hands-free unlock", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = "BLE log - ${ble.unlockCount} unlock(s)",
+                    text = status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = statusColor,
+                )
+            }
+            Switch(
+                checked = ble.enabled,
+                onCheckedChange = onToggle,
+                enabled = ble.available && hasSession,
+            )
+        }
+
+        if (ble.registering) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+
+        Text(
+            text = "Hold the phone about 2 cm from the reader; it unlocks automatically.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        HorizontalDivider()
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BleStateRow("Service", bleServiceLabel(ble))
+            BleStateRow("Advertising", if (ble.advertising) "Active" else "Inactive")
+            BleStateRow("GATT server", if (ble.gattReady) "Ready" else "Not ready")
+            BleStateRow("Reader", ble.connectedReader ?: "None")
+            BleStateRow("BLE key", ble.fingerprint ?: "Not created", monospace = true)
+            BleStateRow(
+                "Registration",
+                when {
+                    ble.registering -> "Registering..."
+                    ble.registered -> "Registered"
+                    else -> "Not registered"
+                },
+            )
+            BleStateRow("Unlocks", ble.unlockCount.toString())
+        }
+
+        ble.lastEvent?.let { event ->
+            HorizontalDivider()
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Last event",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    text = event,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = event,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
             }
         }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (ble.enabled && ble.available && !ble.registered && !ble.registering) {
+                FilledTonalButton(onClick = onRetry) {
+                    Text("Retry registration")
+                }
+            }
+            OutlinedButton(onClick = { confirmReset = true }, enabled = hasSession) {
+                Text("Reset key")
+            }
+        }
+    }
+
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Reset BLE key?") },
+            text = {
+                Text(
+                    "A new key will be generated and registered. Hands-free unlock " +
+                        "will pause briefly, and the reader may take a moment to pick it up.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmReset = false
+                        onReset()
+                    },
+                ) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReset = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BleStateRow(
+    label: String,
+    value: String,
+    monospace: Boolean = false,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(0.85f),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontFamily = if (monospace) FontFamily.Monospace else null,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1.15f),
+        )
     }
 }
 
@@ -369,4 +519,3 @@ private fun DoorCard(
         }
     }
 }
-
