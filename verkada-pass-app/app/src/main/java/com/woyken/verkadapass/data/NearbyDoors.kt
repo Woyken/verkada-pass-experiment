@@ -162,15 +162,15 @@ fun buildBuildingSections(
     }
 
     fun floorBucket(floorId: String): Int = when {
-        floorRanks[floorId] != null -> 0 // visited nearby, most recent first
-        floorHasFavorite[floorId] == true -> 1 // starred floor
-        else -> 2
+        floorHasFavorite[floorId] == true -> 0 // 1st place: starred
+        floorRanks[floorId] != null -> 1 // 2nd place: visited nearby
+        else -> 2 // 3rd place: remaining
     }
 
     fun buildingBucket(buildingId: String): Int = when {
-        buildingRank[buildingId] != null -> 0 // visited nearby, most recent first
-        buildingHasFavorite[buildingId] == true -> 1 // contains a starred door
-        else -> 2
+        buildingHasFavorite[buildingId] == true -> 0 // 1st place: contains a starred door
+        buildingRank[buildingId] != null -> 1 // 2nd place: visited nearby
+        else -> 2 // 3rd place: remaining
     }
 
     return grouped.map { (buildingKey, floors) ->
@@ -196,8 +196,17 @@ fun buildBuildingSections(
             val bucketB = floorBucket(b.floorId)
             if (bucketA != bucketB) {
                 bucketA.compareTo(bucketB)
-            } else if (bucketA == 0) {
-                floorRanks.getValue(a.floorId).compareTo(floorRanks.getValue(b.floorId))
+            } else if (bucketA <= 1) {
+                val rankA = floorRanks[a.floorId] ?: Int.MAX_VALUE
+                val rankB = floorRanks[b.floorId] ?: Int.MAX_VALUE
+                if (rankA != rankB) {
+                    rankA.compareTo(rankB)
+                } else if (a.floorSortOrder != b.floorSortOrder) {
+                    a.floorSortOrder.compareTo(b.floorSortOrder)
+                } else {
+                    val byName = a.floorName.compareTo(b.floorName, ignoreCase = true)
+                    if (byName != 0) byName else a.floorId.compareTo(b.floorId)
+                }
             } else if (a.floorSortOrder != b.floorSortOrder) {
                 a.floorSortOrder.compareTo(b.floorSortOrder)
             } else {
@@ -215,8 +224,15 @@ fun buildBuildingSections(
         val bucketB = buildingBucket(b.buildingId)
         if (bucketA != bucketB) {
             bucketA.compareTo(bucketB)
-        } else if (bucketA == 0) {
-            buildingRank.getValue(a.buildingId).compareTo(buildingRank.getValue(b.buildingId))
+        } else if (bucketA <= 1) {
+            val rankA = buildingRank[a.buildingId] ?: Int.MAX_VALUE
+            val rankB = buildingRank[b.buildingId] ?: Int.MAX_VALUE
+            if (rankA != rankB) {
+                rankA.compareTo(rankB)
+            } else {
+                val byName = a.buildingName.compareTo(b.buildingName, ignoreCase = true)
+                if (byName != 0) byName else a.buildingId.compareTo(b.buildingId)
+            }
         } else {
             val byName = a.buildingName.compareTo(b.buildingName, ignoreCase = true)
             if (byName != 0) byName else a.buildingId.compareTo(b.buildingId)

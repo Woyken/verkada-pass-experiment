@@ -117,17 +117,28 @@ class NearbyBeaconTest {
     }
 
     @Test
-    fun visitedSectionComesBeforeStarredUnvisitedSection() {
+    fun starredSectionComesBeforeVisitedSection() {
         val sections = buildBuildingSections(
             doors = doors,
             favoriteIds = setOf("zeta"),
             nearbyGroups = listOf(listOf("alpha")),
         )
-        assertEquals(listOf("Alpha House", "Beta House"), sections.map { it.buildingName })
+        assertEquals(listOf("Beta House", "Alpha House"), sections.map { it.buildingName })
         assertEquals(
             listOf("Floor 3", "Floor 1"),
-            sections[1].floors.map { it.floorName },
+            sections[0].floors.map { it.floorName },
         )
+    }
+
+    @Test
+    fun amongStarredSectionsVisitedRecencyWins() {
+        // Both buildings starred; Alpha was visited more recently via its door.
+        val sections = buildBuildingSections(
+            doors = doors,
+            favoriteIds = setOf("zeta", "alpha"),
+            nearbyGroups = listOf(listOf("alpha")),
+        )
+        assertEquals(listOf("Alpha House", "Beta House"), sections.map { it.buildingName })
     }
 
     @Test
