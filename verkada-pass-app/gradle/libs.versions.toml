@@ -8,7 +8,7 @@ composeBom = "2024.12.01"
 navigationCompose = "2.8.5"
 serialization = "1.7.3"
 datastore = "1.1.1"
-bouncycastle = "1.78.1"
+bouncycastle = "1.87"
 junit = "4.13.2"
 
 [libraries]
