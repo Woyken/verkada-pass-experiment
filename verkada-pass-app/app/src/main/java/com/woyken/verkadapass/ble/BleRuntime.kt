@@ -7,14 +7,11 @@ import kotlinx.coroutines.flow.update
 
 /** Live state of the BLE peripheral service, observed by the door list. */
 data class BleRuntimeState(
-    val supported: Boolean = true,
     val enabled: Boolean = false,
     val starting: Boolean = false,
     val advertising: Boolean = false,
     val gattReady: Boolean = false,
     val connectedAddress: String? = null,
-    val lastReaderSerial: String? = null,
-    val lastPayloadBytes: Int? = null,
     val lastError: String? = null,
 )
 

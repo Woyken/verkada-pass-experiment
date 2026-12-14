@@ -8,7 +8,7 @@ This folder contains the implementation-focused findings from reversing `com.ver
 - [verkada-pass-door-access-api.md](verkada-pass-door-access-api.md) - door list and remote unlock API contract
 - [verkada-pass-bluetooth.md](verkada-pass-bluetooth.md) - Bluetooth unlock architecture, permissions, BLE handshake details
 - [verkada-pass-handsfree-ble.md](verkada-pass-handsfree-ble.md) - working hands-free BLE peripheral (FD3A GATT) implementation and live result
-- [verkada-pass-nfc.md](verkada-pass-nfc.md) - NFC HCE unlock: AID, APDU state machine, X25519/HMAC crypto, key registration
+- [verkada-pass-nfc.md](verkada-pass-nfc.md) - NFC HCE reverse engineering (documentation only; not implemented because the tested org has Mobile NFC disabled)
 - [verkada-external-references.md](verkada-external-references.md) - what the external Verkada projects confirmed and what was not relevant to Pass
 
 ## Recommended path for a widget app
@@ -21,14 +21,15 @@ Implement the **remote unlock** path first:
 4. Let the user pin one or more doors.
 5. Call the remote unlock endpoint from the widget action.
 
-Bluetooth and NFC unlock are implemented as separate follow-ups. NFC is the
-lowest-effort proximity path: it needs only an HCE service and a backend key
-registration, with no foreground BLE service or scanning.
+Bluetooth and NFC unlock were investigated as separate follow-ups. The working
+feature is hands-free BLE: the phone advertises FD3A and serves the GATT unlock
+exchange. NFC is documented under `verkada-pass-nfc.md` but not implemented,
+because the tested org has Mobile NFC disabled and the reader never polls NFC.
 
 ## Remaining gaps
 
 - The exact live redirect chain from `https://access.command.verkada.com/pass-app/magic-link?...` into the app deep link was not captured.
 - The BLE central reader-serial-to-user mapping source was not fully proven.
-- NFC unlock is understood end-to-end from static analysis (confirmed unchanged in 3.5.15 and 3.6.3) and crypto is verified against libsodium. Live testing on the tested site showed the reader never polls NFC because Command has `mobile-nfc-enabled=false` and the user has `MOBILE-NFC=false`; the official app's unlock there is Bluetooth. NFC requires enabling Mobile NFC in Command (org, user and door) before a live tap can succeed.
+- NFC unlock is understood end-to-end from static analysis (confirmed unchanged in 3.5.15 and 3.6.3); the X25519/HMAC vectors are verified against libsodium. Live testing at the tested site showed the reader never polls NFC because Command has `mobile-nfc-enabled=false` and the user has `MOBILE-NFC=false`; the official app's unlock there is Bluetooth. NFC was therefore removed from the app and remains documentation only. Hands-free BLE is implemented and live-confirmed.
 
-Those gaps likely require a live capture with a real session.
+Live captures and sessions now exist for hands-free BLE and for the NFC evaluation (the latter showed NFC is disabled for the tested org).

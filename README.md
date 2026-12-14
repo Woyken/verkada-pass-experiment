@@ -1,6 +1,6 @@
 # verkada-pass-experiment
 
-Research notes and a small UV-based test client for authorized Verkada Pass login, remote unlock, and BLE central/peripheral experiments.
+Research notes and a small uv-based test client for authorized Verkada Pass login, remote unlock, and BLE central/peripheral experiments.
 
 This repo intentionally excludes proprietary APK files, decompiled app output, and cloned third-party repos.
 
@@ -18,7 +18,6 @@ A clean third-party Android app (`verkada-pass-app/`) that reproduces the Verkad
 - Session persistence — skip login on next launch
 - Door list with one-tap unlock
 - **Hands-free BLE unlock** — hold the phone ~2 cm from the reader; the app advertises FD3A and serves the unlock GATT exchange in a background service
-- **NFC unlock** — emulates the Verkada Pass NFC credential (tap the reader with the app in the background); the app registers its key with Verkada automatically
 - **Home screen widget** — 1×1 widget per door, tap to unlock
 - **Quick Settings tiles** — up to 4 tiles, each assigned to a door
 
@@ -27,6 +26,7 @@ A clean third-party Android app (`verkada-pass-app/`) that reproduces the Verkad
 2. Open the app → enter your work email → wait for the magic-link email
 3. Copy the full magic-link URL and paste it into the app
 4. Doors load automatically
+5. Enable **Hands-free unlock** and grant the Bluetooth advertise/connect permission; hold the phone ~2 cm from the reader
 
 ### Widget & Tiles
 - **Widget**: long-press home screen → Widgets → Verkada Pass → pick a door during setup
@@ -41,5 +41,11 @@ See [`verkada-pass-test-client/README.md`](verkada-pass-test-client/README.md).
 ## Research Notes
 
 - [`verkada-pass-handsfree-ble.md`](verkada-pass-handsfree-ble.md) — working hands-free BLE unlock (FD3A GATT peripheral), live-confirmed
-- [`verkada-pass-bluetooth.md`](verkada-pass-bluetooth.md) — BLE unlock flow, confirmed server-side zero-proximity validation
-- [`verkada-pass-nfc.md`](verkada-pass-nfc.md) — NFC HCE unlock protocol and live test procedure
+- [`verkada-pass-bluetooth.md`](verkada-pass-bluetooth.md) — BLE unlock reverse-engineering notes (central/peripheral, key registration, live evidence)
+- [`verkada-pass-ble-protocol-deep-dive.md`](verkada-pass-ble-protocol-deep-dive.md) — protocol/crypto deep dive from the decompiled APK
+- [`verkada-pass-ble-flow-diagram.md`](verkada-pass-ble-flow-diagram.md) — BLE flow diagrams
+- [`verkada-pass-nfc.md`](verkada-pass-nfc.md) — NFC HCE protocol and the evidence for why it was dropped (**documentation only; not implemented**)
+- [`verkada-pass-auth-and-login.md`](verkada-pass-auth-and-login.md) — magic-link login and auth headers
+- [`verkada-pass-door-access-api.md`](verkada-pass-door-access-api.md) — door list and remote unlock API
+- [`verkada-pass-findings-index.md`](verkada-pass-findings-index.md) — findings index and remaining gaps
+- [`verkada-external-references.md`](verkada-external-references.md) — external Verkada projects reviewed

@@ -1,14 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The NFC private key must not be cloned to another device through cloud backup
+  The BLE private key must not be cloned to another device through cloud backup
   or device transfer: the reader trusts a key as a device credential. Exclude
   the key store; a restored install generates and registers a fresh keypair.
 -->
 <full-backup-content>
     <exclude
         domain="sharedpref"
-        path="verkada_nfc_keys.xml" />
+        path="verkada_ble_keys.xml" />
+    <!-- Legacy NFC key from an upgraded install; the app no longer uses NFC. -->
     <exclude
         domain="sharedpref"
-        path="verkada_ble_keys.xml" />
+        path="verkada_nfc_keys.xml" />
+    <!-- Session bearer token/DataStore mirror. -->
+    <exclude
+        domain="sharedpref"
+        path="verkada_session_cache.xml" />
+    <exclude
+        domain="file"
+        path="datastore/" />
 </full-backup-content>

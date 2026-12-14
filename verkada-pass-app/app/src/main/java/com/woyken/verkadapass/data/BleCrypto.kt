@@ -14,14 +14,10 @@ const val BLE_AUTH_CHARACTERISTIC_UUID = "00002000-0000-1000-8000-00805F9B34FB"
 const val BLE_KEY_TYPE = "BLE_UNLOCK_PUBLIC_KEY_ED25519"
 const val BLE_KEY_PLATFORM = "ANDROID"
 
-const val BLE_GENERIC_ATTRIBUTE_SERVICE_UUID = "00001801-0000-1000-8000-00805F9B34FB"
-const val BLE_SERVICE_CHANGED_CHARACTERISTIC_UUID = "00002a05-0000-1000-8000-00805F9B34FB"
-const val BLE_CLIENT_CHARACTERISTIC_CONFIG_UUID = "00002902-0000-1000-8000-00805F9B34FB"
+/** The X25519 key material is shared with the crypto primitives. */
+typealias BleKeyPair = X25519KeyPair
 
-/** The X25519 key material is identical for BLE and NFC. */
-typealias BleKeyPair = NfcKeyPair
-
-fun generateBleKeyPair(): BleKeyPair = generateNfcKeyPair()
+fun generateBleKeyPair(): BleKeyPair = generateX25519KeyPair()
 
 /**
  * 80-byte peripheral payload read by the reader:
@@ -39,8 +35,8 @@ fun buildBleUnlockPayload(
     require(readerPublicKey.size == 32) {
         "Reader public key must be 32 bytes, got ${readerPublicKey.size}."
     }
-    val (_, hmacKey) = deriveNfcSessionKeys(bleKeys, readerPublicKey)
-    val authTag = computeNfcAuthTag(readerMessage, hmacKey)
+    val (_, hmacKey) = deriveSessionKeys(bleKeys, readerPublicKey)
+    val authTag = computeAuthTag(readerMessage, hmacKey)
     return bleKeys.publicKey + authTag + uuidToBytes(UUID.fromString(userId))
 }
 

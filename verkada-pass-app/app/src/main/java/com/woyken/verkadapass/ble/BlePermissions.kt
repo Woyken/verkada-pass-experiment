@@ -9,7 +9,7 @@ import androidx.core.content.ContextCompat
 object BlePermissions {
 
     /** Peripheral-only hands-free mode needs advertise + connect. */
-    fun required(context: Context): Array<String> {
+    fun required(): Array<String> {
         val permissions = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             permissions += Manifest.permission.BLUETOOTH_ADVERTISE

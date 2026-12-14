@@ -27,6 +27,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Phone-side BLE peripheral for hands-free unlock.
@@ -53,22 +54,24 @@ class BlePeripheralManager(
     private var activeAdvertiseCallback: AdvertiseCallback? = null
     private var activeGattServer: BluetoothGattServer? = null
     private var fd3aReady = false
+    private var advertisingOk = false
 
     private var bleKeys: BleKeyPair? = null
     private var userId: String? = null
 
-    private val pendingPayloads = mutableMapOf<String, ByteArray>()
-    private val preparedWriteBuffers = mutableMapOf<String, ByteArray>()
-    private val earlyConnectedDevices = mutableSetOf<String>()
+    private val pendingPayloads = ConcurrentHashMap<String, ByteArray>()
+    private val preparedWriteBuffers = ConcurrentHashMap<String, ByteArray>()
+    private val pendingErrors = ConcurrentHashMap<String, Byte>()
+    private val earlyConnectedDevices = ConcurrentHashMap.newKeySet<String>()
 
     private val startMutex = Mutex()
 
-    val isAdvertising: Boolean get() = activeAdvertiseCallback != null
+    val isAdvertising: Boolean get() = advertisingOk
     val isGattReady: Boolean get() = fd3aReady
 
     /**
-     * Opens the GATT server (Generic Attribute + FD3A) and waits until the FD3A
-     * service is registered. Advertising must only start after this returns.
+     * Opens the GATT server for FD3A and waits until the service is registered.
+     * Advertising must only start after this returns.
      */
     suspend fun start(keys: BleKeyPair, currentUserId: String) = startMutex.withLock {
         bleKeys = keys
@@ -110,14 +113,14 @@ class BlePeripheralManager(
 
         val callback = object : AdvertiseCallback() {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+                advertisingOk = true
                 BleRuntime.update { it.copy(advertising = true, lastError = null) }
                 BleDiagnostics.record(context, "BLE advertising started (FD3A + A4DD).")
             }
 
             override fun onStartFailure(errorCode: Int) {
-                if (errorCode != ADVERTISE_FAILED_ALREADY_STARTED) {
-                    activeAdvertiseCallback = null
-                }
+                activeAdvertiseCallback = null
+                advertisingOk = false
                 BleRuntime.update {
                     it.copy(advertising = false, lastError = "Advertise error $errorCode")
                 }
@@ -133,6 +136,7 @@ class BlePeripheralManager(
             runCatching { adapter?.bluetoothLeAdvertiser?.stopAdvertising(callback) }
         }
         activeAdvertiseCallback = null
+        advertisingOk = false
 
         activeGattServer?.let { server ->
             runCatching {
@@ -148,6 +152,7 @@ class BlePeripheralManager(
         userId = null
         pendingPayloads.clear()
         preparedWriteBuffers.clear()
+        pendingErrors.clear()
         earlyConnectedDevices.clear()
         BleRuntime.update {
             it.copy(
@@ -162,199 +167,231 @@ class BlePeripheralManager(
     }
 
     private suspend fun openGattServer() {
-        val phaseBDeferred = CompletableDeferred<Boolean>()
-
-        val callback = object : BluetoothGattServerCallback() {
-            override fun onConnectionStateChange(
-                device: BluetoothDevice,
-                status: Int,
-                newState: Int,
-            ) {
-                when (newState) {
-                    BluetoothProfile.STATE_CONNECTED -> {
-                        BleRuntime.update { it.copy(connectedAddress = device.address) }
-                        if (!fd3aReady) earlyConnectedDevices.add(device.address)
-                        BleDiagnostics.record(
-                            context,
-                            "Reader ${device.address} CONNECTED (fd3aReady=$fd3aReady).",
-                        )
-                    }
-                    BluetoothProfile.STATE_DISCONNECTED -> {
-                        BleRuntime.update { it.copy(connectedAddress = null) }
-                        earlyConnectedDevices.remove(device.address)
-                        pendingPayloads.remove(device.address)
-                        preparedWriteBuffers.remove(device.address)
-                        BleDiagnostics.record(context, "Reader ${device.address} DISCONNECTED.")
-                    }
-                }
-            }
-
-            override fun onCharacteristicWriteRequest(
-                device: BluetoothDevice,
-                requestId: Int,
-                characteristic: BluetoothGattCharacteristic,
-                preparedWrite: Boolean,
-                responseNeeded: Boolean,
-                offset: Int,
-                value: ByteArray?,
-            ) {
-                if (characteristic.uuid == UUID.fromString(BLE_PUBLIC_KEY_CHARACTERISTIC_UUID) && value != null) {
-                    BleDiagnostics.recordDebug(
-                        context,
-                        "Write ${value.size} bytes prepared=$preparedWrite from ${device.address}.",
-                    )
-                    val accumulated = (preparedWriteBuffers[device.address] ?: ByteArray(0)) + value
-                    preparedWriteBuffers[device.address] = accumulated
-                    if (!preparedWrite) {
-                        // Process the accumulated bytes so a split plain write still works.
-                        if (accumulated.size >= 32) {
-                            handleReaderWrite(device.address, accumulated)
-                        }
-                    }
-                }
-                if (responseNeeded) {
-                    activeGattServer?.sendResponse(
-                        device,
-                        requestId,
-                        BluetoothGatt.GATT_SUCCESS,
-                        offset,
-                        value,
-                    )
-                }
-            }
-
-            override fun onExecuteWrite(
-                device: BluetoothDevice,
-                requestId: Int,
-                execute: Boolean,
-            ) {
-                val accumulated = preparedWriteBuffers.remove(device.address)
-                if (execute && accumulated != null && accumulated.size >= 32) {
-                    handleReaderWrite(device.address, accumulated)
-                }
-                activeGattServer?.sendResponse(
-                    device,
-                    requestId,
-                    BluetoothGatt.GATT_SUCCESS,
-                    0,
-                    accumulated,
+        var attempt = 0
+        while (true) {
+            attempt++
+            val fd3aRegistered = CompletableDeferred<Boolean>()
+            val callback = createGattCallback(fd3aRegistered)
+            val server = bluetoothManager.openGattServer(context, callback)
+            if (server == null) {
+                BleDiagnostics.recordError(
+                    context,
+                    "openGattServer returned null (attempt $attempt).",
                 )
-            }
-
-            override fun onCharacteristicReadRequest(
-                device: BluetoothDevice,
-                requestId: Int,
-                offset: Int,
-                characteristic: BluetoothGattCharacteristic,
-            ) {
-                if (characteristic.uuid != UUID.fromString(BLE_AUTH_CHARACTERISTIC_UUID)) return
-                val payload = pendingPayloads[device.address]
-                if (payload == null) {
-                    // 0x32 = "no auth tag and no error, retry" (official op.a code 50).
-                    BleDiagnostics.recordDebug(
-                        context,
-                        "Read from ${device.address} before payload was ready; returning 0x32.",
-                    )
-                    activeGattServer?.sendResponse(
-                        device,
-                        requestId,
-                        BluetoothGatt.GATT_SUCCESS,
-                        0,
-                        byteArrayOf(0x32),
-                    )
+            } else {
+                activeGattServer = server
+                // Add FD3A immediately. The official app does not pre-register a
+                // Generic Attribute service; waiting for one only widens the
+                // window in which a reader with a cached address connects to an
+                // empty database.
+                val fd3a = BluetoothGattService(
+                    UUID.fromString(BLE_UNLOCK_SERVICE_UUID),
+                    BluetoothGattService.SERVICE_TYPE_PRIMARY,
+                )
+                fd3a.addCharacteristic(
+                    BluetoothGattCharacteristic(
+                        UUID.fromString(BLE_AUTH_CHARACTERISTIC_UUID),
+                        BluetoothGattCharacteristic.PROPERTY_READ,
+                        BluetoothGattCharacteristic.PERMISSION_READ,
+                    ),
+                )
+                fd3a.addCharacteristic(
+                    BluetoothGattCharacteristic(
+                        UUID.fromString(BLE_PUBLIC_KEY_CHARACTERISTIC_UUID),
+                        BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+                        BluetoothGattCharacteristic.PERMISSION_WRITE,
+                    ),
+                )
+                server.addService(fd3a)
+                val ready = withTimeoutOrNull(1_500) { fd3aRegistered.await() } ?: false
+                if (ready) {
+                    BleDiagnostics.record(context, "GATT server ready (FD3A).")
                     return
                 }
-                val slice = if (offset < payload.size) {
-                    payload.copyOfRange(offset, payload.size)
-                } else {
-                    ByteArray(0)
+                BleDiagnostics.recordError(
+                    context,
+                    "FD3A registration failed or timed out (attempt $attempt).",
+                )
+                runCatching { server.close() }
+                activeGattServer = null
+                fd3aReady = false
+            }
+            if (attempt >= 3) {
+                error("FD3A service registration failed after 3 attempts")
+            }
+        }
+    }
+
+    private fun createGattCallback(
+        fd3aRegistered: CompletableDeferred<Boolean>,
+    ): BluetoothGattServerCallback = object : BluetoothGattServerCallback() {
+        override fun onConnectionStateChange(
+            device: BluetoothDevice,
+            status: Int,
+            newState: Int,
+        ) {
+            when (newState) {
+                BluetoothProfile.STATE_CONNECTED -> {
+                    BleRuntime.update { it.copy(connectedAddress = device.address) }
+                    if (!fd3aReady) earlyConnectedDevices.add(device.address)
+                    BleDiagnostics.record(
+                        context,
+                        "Reader ${device.address} CONNECTED (fd3aReady=$fd3aReady).",
+                    )
                 }
+                BluetoothProfile.STATE_DISCONNECTED -> {
+                    BleRuntime.update { it.copy(connectedAddress = null) }
+                    earlyConnectedDevices.remove(device.address)
+                    pendingPayloads.remove(device.address)
+                    preparedWriteBuffers.remove(device.address)
+                    pendingErrors.remove(device.address)
+                    BleDiagnostics.record(context, "Reader ${device.address} DISCONNECTED.")
+                }
+            }
+        }
+
+        override fun onCharacteristicWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            characteristic: BluetoothGattCharacteristic,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray?,
+        ) {
+            if (characteristic.uuid == UUID.fromString(BLE_PUBLIC_KEY_CHARACTERISTIC_UUID) && value != null) {
+                BleDiagnostics.recordDebug(
+                    context,
+                    "Write ${value.size} bytes prepared=$preparedWrite from ${device.address}.",
+                )
+                if (preparedWrite) {
+                    preparedWriteBuffers[device.address] =
+                        (preparedWriteBuffers[device.address] ?: ByteArray(0)) + value
+                } else {
+                    // The plain write is a complete request on its own. Pass only
+                    // the current chunk, like the official app, so a truncated
+                    // write cannot be prefixed onto the next retry.
+                    preparedWriteBuffers.remove(device.address)
+                    handleReaderWrite(device.address, value)
+                }
+            }
+            if (responseNeeded) {
                 activeGattServer?.sendResponse(
                     device,
                     requestId,
                     BluetoothGatt.GATT_SUCCESS,
                     offset,
-                    slice,
+                    value,
                 )
+            }
+        }
+
+        override fun onExecuteWrite(
+            device: BluetoothDevice,
+            requestId: Int,
+            execute: Boolean,
+        ) {
+            val accumulated = preparedWriteBuffers.remove(device.address)
+            if (execute && accumulated != null && accumulated.size >= 32) {
+                handleReaderWrite(device.address, accumulated)
+            }
+            activeGattServer?.sendResponse(
+                device,
+                requestId,
+                BluetoothGatt.GATT_SUCCESS,
+                0,
+                accumulated,
+            )
+        }
+
+        override fun onCharacteristicReadRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            offset: Int,
+            characteristic: BluetoothGattCharacteristic,
+        ) {
+            if (characteristic.uuid != UUID.fromString(BLE_AUTH_CHARACTERISTIC_UUID)) {
+                activeGattServer?.sendResponse(
+                    device,
+                    requestId,
+                    BluetoothGatt.GATT_READ_NOT_PERMITTED,
+                    0,
+                    null,
+                )
+                return
+            }
+            val payload = pendingPayloads[device.address] ?: run {
+                // Report the queued error, or 0x32 ("no auth tag and no error",
+                // official code 50) so the reader can retry.
+                val code = pendingErrors.remove(device.address) ?: NO_AUTH_TAG_AND_NO_ERROR
                 BleDiagnostics.recordDebug(
                     context,
-                    "Served ${slice.size}/${payload.size} payload bytes at offset $offset to ${device.address}.",
+                    "Read from ${device.address} before payload was ready; returning 0x${code.toString(16)}.",
                 )
+                activeGattServer?.sendResponse(
+                    device,
+                    requestId,
+                    BluetoothGatt.GATT_SUCCESS,
+                    0,
+                    byteArrayOf(code),
+                )
+                return
             }
+            val slice = if (offset < payload.size) {
+                payload.copyOfRange(offset, payload.size)
+            } else {
+                ByteArray(0)
+            }
+            activeGattServer?.sendResponse(
+                device,
+                requestId,
+                BluetoothGatt.GATT_SUCCESS,
+                offset,
+                slice,
+            )
+            BleDiagnostics.recordDebug(
+                context,
+                "Served ${slice.size}/${payload.size} payload bytes at offset $offset to ${device.address}.",
+            )
+        }
 
-            override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
-                if (service?.uuid != UUID.fromString(BLE_UNLOCK_SERVICE_UUID)) return
-                fd3aReady = status == 0
-                BleRuntime.update { it.copy(gattReady = fd3aReady) }
-                phaseBDeferred.complete(fd3aReady)
-                if (fd3aReady) {
-                    // A reader may have connected from a cached address before the
-                    // FD3A service was registered. Force it to reconnect and
-                    // rediscover now that the database is complete.
-                    for (address in earlyConnectedDevices.toSet()) {
-                        BleDiagnostics.record(
-                            context,
-                            "Cancelling early reader connection $address so it rediscovers FD3A.",
-                        )
-                        runCatching {
-                            activeGattServer?.cancelConnection(adapter!!.getRemoteDevice(address))
-                        }
+        override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
+            if (service?.uuid != UUID.fromString(BLE_UNLOCK_SERVICE_UUID)) return
+            fd3aReady = status == 0
+            BleRuntime.update { it.copy(gattReady = fd3aReady) }
+            if (!fd3aRegistered.isCompleted) fd3aRegistered.complete(fd3aReady)
+            if (fd3aReady) {
+                // A reader may have connected from a cached address before the
+                // FD3A service was registered. Force it to reconnect and
+                // rediscover now that the database is complete.
+                for (address in earlyConnectedDevices.toSet()) {
+                    BleDiagnostics.record(
+                        context,
+                        "Cancelling early reader connection $address so it rediscovers FD3A.",
+                    )
+                    runCatching {
+                        adapter?.getRemoteDevice(address)?.let { activeGattServer?.cancelConnection(it) }
                     }
-                    earlyConnectedDevices.clear()
                 }
-            }
-
-            override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
-                BleDiagnostics.recordDebug(context, "MTU for ${device.address} -> $mtu.")
+                earlyConnectedDevices.clear()
             }
         }
 
-        val server = bluetoothManager.openGattServer(context, callback)
-        if (server == null) {
-            BleDiagnostics.recordError(context, "openGattServer returned null.")
-            BleRuntime.update { it.copy(lastError = "Could not open GATT server") }
-            return
-        }
-        activeGattServer = server
-
-        // Add FD3A immediately. The official app does not pre-register a Generic
-        // Attribute service; waiting for one only widens the window in which a
-        // reader with a cached address connects to an empty database.
-        val fd3a = BluetoothGattService(
-            UUID.fromString(BLE_UNLOCK_SERVICE_UUID),
-            BluetoothGattService.SERVICE_TYPE_PRIMARY,
-        )
-        fd3a.addCharacteristic(
-            BluetoothGattCharacteristic(
-                UUID.fromString(BLE_AUTH_CHARACTERISTIC_UUID),
-                BluetoothGattCharacteristic.PROPERTY_READ,
-                BluetoothGattCharacteristic.PERMISSION_READ,
-            ),
-        )
-        fd3a.addCharacteristic(
-            BluetoothGattCharacteristic(
-                UUID.fromString(BLE_PUBLIC_KEY_CHARACTERISTIC_UUID),
-                BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
-                BluetoothGattCharacteristic.PERMISSION_WRITE,
-            ),
-        )
-        server.addService(fd3a)
-        val ready = withTimeoutOrNull(3_000) { phaseBDeferred.await() } ?: false
-        if (ready) {
-            BleDiagnostics.record(context, "GATT server ready (FD3A).")
-        } else {
-            BleDiagnostics.recordError(context, "FD3A service registration failed or timed out.")
+        override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+            BleDiagnostics.recordDebug(context, "MTU for ${device.address} -> $mtu.")
         }
     }
 
     private fun handleReaderWrite(readerAddress: String, data: ByteArray) {
         val keys = bleKeys
         val uid = userId
-        if (keys == null || uid == null) {
+        if (keys == null || uid.isNullOrBlank()) {
+            pendingErrors[readerAddress] = MISSING_USER_ID
             BleDiagnostics.recordError(context, "Reader write before keys were configured.")
             return
         }
         if (data.size < 32) {
+            pendingErrors[readerAddress] = REQUEST_VALUE_HAS_WRONG_SIZE
             BleDiagnostics.recordError(context, "Reader write too short (${data.size} bytes).")
             return
         }
@@ -362,6 +399,7 @@ class BlePeripheralManager(
         val serialRaw = data.copyOfRange(32, data.size)
         val serial = serialRaw.toString(Charsets.UTF_8).trimEnd('\u0000', ' ')
         if (serial.isBlank()) {
+            pendingErrors[readerAddress] = REQUEST_READER_SERIAL_IS_EMPTY
             BleDiagnostics.recordError(context, "Reader write had an empty serial.")
             return
         }
@@ -373,12 +411,20 @@ class BlePeripheralManager(
                 userId = uid,
             )
             pendingPayloads[readerAddress] = payload
-            BleRuntime.update {
-                it.copy(lastReaderSerial = serial, lastPayloadBytes = payload.size)
-            }
+            pendingErrors.remove(readerAddress)
             BleDiagnostics.recordPayload(context, serial, payload.size, readerAddress)
         } catch (error: Throwable) {
+            pendingErrors[readerAddress] = FAILED_TO_COMPUTE_AUTH_TAG
             BleDiagnostics.recordError(context, "Failed to build payload: ${error.message}")
         }
+    }
+
+    private companion object {
+        /** `op.a` error bytes, sent when the payload is not ready. */
+        const val MISSING_USER_ID: Byte = 10
+        const val REQUEST_VALUE_HAS_WRONG_SIZE: Byte = 21
+        const val REQUEST_READER_SERIAL_IS_EMPTY: Byte = 22
+        const val FAILED_TO_COMPUTE_AUTH_TAG: Byte = 30
+        const val NO_AUTH_TAG_AND_NO_ERROR: Byte = 50
     }
 }

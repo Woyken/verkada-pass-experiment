@@ -9,9 +9,9 @@ Exact data flowing over each transport, showing direction and byte-level payload
 This diagram explains the full user experience: why the door doesn't unlock when you're far away,
 what exactly triggers it when you get close, and what protocol is used at each stage.
 
-**Key insight:** There is NO NFC involved. The "tap" is purely BLE-based. The reader uses BLE RSSI
-(signal strength) to determine physical proximity. The reader's firmware decides when to initiate
-the GATT connection based on its own RSSI threshold — this is NOT controlled by the phone.
+**Key insight:** There is NO NFC involved. The "tap" is purely BLE-based. The reader starts
+the GATT connection only at close range; the exact firmware trigger (RSSI or otherwise) is not
+observable from the phone. The dBm values in this diagram are illustrative, not measured.
 
 ```mermaid
 sequenceDiagram
@@ -54,7 +54,7 @@ sequenceDiagram
     Note over User, ReaderFW: THIS is what triggers the unlock
 
     PhoneBLE->>Air: FD3A advertisement (same as always)
-    Air->>ReaderBLE: Phone's ADV received with very high RSSI (~-20 to -10 dBm)
+    Air->>ReaderBLE: Phone's ADV received at close range (illustrative: -20 to -10 dBm)
 
     ReaderFW->>ReaderFW: RSSI exceeds firmware threshold!
     Note over ReaderFW: Decision is made ENTIRELY by reader firmware<br/>Phone has no say in this — phone is just advertising<br/>Reader threshold is configured by Verkada (not user-adjustable)
@@ -93,7 +93,7 @@ sequenceDiagram
 |---|---|---|
 | >5m | Phone advertises FD3A. Reader broadcasts iBeacon. Both signals too weak to reach each other reliably. | No connection possible |
 | 1-5m | Phone receives iBeacon → "Nearby" UI appears. Reader sees phone's FD3A but signal too weak. | Reader's RSSI threshold not met → no GATT connect |
-| 1-2cm | Reader receives phone's FD3A at very high signal strength (-20 to -10 dBm) | **Reader firmware triggers GATT connection** → unlock proceeds |
+| 1-2cm | Reader receives the phone's FD3A advertisement at close range | **Reader firmware starts GATT connection** (live-observed; exact trigger not observable) |
 
 ### What is the "tap" / "wave"?
 
@@ -194,9 +194,9 @@ sequenceDiagram
     Note over Reader, Phone: L2CAP connection established
 
     Reader->>Phone: Discover Services
-    Phone-->>Reader: Service 0x1801 (Generic Attribute)
+    Phone-->>Reader: Service 0x1801 (Generic Attribute, exposed by Android)
     Phone-->>Reader: Service 0xFD3A (Verkada Unlock)
-    Note over Phone: Chars under FD3A:<br/>0x2000: READ (prop=0x02, perm=0x01)<br/>0x1001: WRITE_NO_RESPONSE (prop=0x04, perm=0x10)
+    Note over Phone: Chars under FD3A:<br/>0x2000: READ (prop=0x02, perm=0x01)<br/>0x1001: WRITE_NO_RESPONSE (prop=0x04, perm=0x10)<br/>The app registers FD3A only; 0x1801 is the Android GATT stack.
 
     Reader->>Phone: ATT Write Command (no response) to char 0x1001
     Note right of Reader: Payload (variable length, 32 + serial_len bytes):<br/>[0:32] Reader Curve25519 Public Key<br/>[32:N] Reader Serial Number (UTF-8 string)<br/><br/>Example (46 bytes total):<br/>0x1A2B...32 bytes...F9E8 (pubkey)<br/>0x444D4C442D485439392D4E543748 ("DMLD-HT99-NT7H")
@@ -225,7 +225,7 @@ sequenceDiagram
 Offset  Length  Field                    Derivation
 ------  ------  -----                    ----------
 0-31    32      phonePublicKey           From EncryptedSharedPrefs (Curve25519 pub)
-32-63   32      authTag                  crypto_auth(serial_bytes, rx_key)
+32-63   32      authTag                  crypto_auth(serial_bytes, tx_key)
 64-79   16      userId                   UUID.toBigEndianBytes()
 
 userId encoding (op/d.java):
@@ -246,15 +246,15 @@ Inputs:
 
 Step 1: X25519 Key Exchange (libsodium crypto_kx)
   crypto_kx_client_session_keys(
-    tx[32],          ← output (UNUSED)
-    rx[32],          ← output (this is the auth key)
+    rx[32],          ← output
+    tx[32],          ← output (this is the HMAC key)
     phonePubKey,     ← phone is "client"
     phonePrivKey,
     readerPubKey     ← reader is "server"
   )
   
   Internally: shared = X25519(phonePrivKey, readerPubKey)
-              BLAKE2B-512(phonePubKey || readerPubKey || shared)
+              BLAKE2B-512(shared || phonePubKey || readerPubKey)
               rx = first 32 bytes, tx = last 32 bytes
 
 Step 2: Auth Tag (libsodium crypto_auth = HMAC-SHA512/256)
@@ -262,7 +262,7 @@ Step 2: Auth Tag (libsodium crypto_auth = HMAC-SHA512/256)
     authTag[32],             ← output
     serial.getBytes("UTF-8"),← message (reader serial as bytes)
     serial.length,           ← message length
-    rx[32]                   ← key from step 1
+    tx[32]                   ← key from step 1
   )
 ```
 
@@ -290,8 +290,8 @@ sequenceDiagram
     Phone->>Phone: PendingIntent BLE scan matches FD3B
     Note over Phone: ScanFilter: serviceUuid=0xFD3B<br/>ScanSettings: SCAN_MODE_LOW_LATENCY (2)<br/>CALLBACK_TYPE_FIRST_MATCH (1)<br/>Delivered via BlePendingIntentScanResultBroadcastReceiver
 
-    Phone->>Phone: Extract serial from manufacturer data
-    Note over Phone: ScanRecord.getManufacturerSpecificData()<br/>mfgId (2 bytes) + payload → concatenate → UTF-8 string = serial<br/>APL-prefix = Apollo device (always allowed)
+    Phone->>Phone: Extract serial
+    Note over Phone: Primary: raw scan-record bytes [9:23] as UTF-8 (APK path)<br/>Fallback: mfgId + payload → UTF-8<br/>APL-prefix = Apollo device (always allowed)
 
     Phone->>Reader: BLE Connect Request (TRANSPORT_LE)
     Note over Phone, Reader: L2CAP connection established
@@ -305,7 +305,7 @@ sequenceDiagram
     Note left of Reader: [0:32] Reader Curve25519 Public Key
 
     Phone->>Phone: Compute 80-byte payload
-    Note over Phone: Same crypto as peripheral mode:<br/>1. crypto_kx_client_session_keys(tx, rx, phonePub, phonePriv, readerPub)<br/>2. crypto_auth(tag, serial_bytes, serial_len, rx)<br/>3. Assemble: phonePubKey[32] + authTag[32] + userId[16]
+    Note over Phone: Same crypto as peripheral mode:<br/>1. crypto_kx_client_session_keys(rx, tx, phonePub, phonePriv, readerPub)<br/>2. crypto_auth(tag, serial_bytes, serial_len, tx)<br/>3. Assemble: phonePubKey[32] + authTag[32] + userId[16]
 
     alt payload.length + 3 > current MTU
         Phone->>Reader: ATT MTU Exchange Request
@@ -423,7 +423,7 @@ sequenceDiagram
     end
 
     Phone->>Phone: Compute fingerprint
-    Note over Phone: fingerprint = Base64(SHA-256(Base64(publicKey)))
+    Note over Phone: Wire format uses lowercase hex<br/>fingerprint = hex(SHA-256(hex(publicKey)))<br/>(local storage above is Base64)
 
     Phone->>Server: GET /{organizationId}/keys
     Note right of Phone: Host: vcerberus.command.verkada.com<br/>Headers: X-Verkada-Auth, X-Verkada-Organization-Id
@@ -433,7 +433,7 @@ sequenceDiagram
 
     alt Fingerprint not found in server response
         Phone->>Server: POST /{organizationId}/keys
-        Note right of Phone: Body:<br/>{<br/>  "publicKey": "Base64(pubKey32)",<br/>  "platform": "ANDROID",<br/>  "version": "3.5.6",<br/>  "make": "Google",<br/>  "model": "Pixel 7",<br/>  "name": "Pixel 7",<br/>  "keyType": "BLE_UNLOCK_PUBLIC_KEY_ED25519"<br/>}
+        Note right of Phone: Body:<br/>{<br/>  "publicKey": "lowercase hex pubKey32",<br/>  "platform": "ANDROID",<br/>  "version": "3.5.6",<br/>  "make": "Google",<br/>  "model": "Pixel 7",<br/>  "name": "Pixel 7",<br/>  "keyType": "BLE_UNLOCK_PUBLIC_KEY_ED25519"<br/>}
         Server-->>Phone: 200 OK (key registered)
     else Fingerprint already registered
         Note over Phone: No action needed, key is current

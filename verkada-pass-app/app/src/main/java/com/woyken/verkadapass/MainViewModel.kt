@@ -1,7 +1,6 @@
 package com.woyken.verkadapass
 
 import android.app.Application
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,11 +8,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.woyken.verkadapass.data.BleDiagnostics
+import com.woyken.verkadapass.data.BleKeyPair
 import com.woyken.verkadapass.data.BleKeyStore
 import com.woyken.verkadapass.data.DoorItem
-import com.woyken.verkadapass.data.NfcAccessInfo
-import com.woyken.verkadapass.data.NfcDiagnostics
-import com.woyken.verkadapass.data.NfcKeyStore
 import com.woyken.verkadapass.data.RemoteBuild
 import com.woyken.verkadapass.data.SessionData
 import com.woyken.verkadapass.data.SessionStore
@@ -22,7 +19,6 @@ import com.woyken.verkadapass.data.VerkadaApi
 import com.woyken.verkadapass.ble.BlePermissions
 import com.woyken.verkadapass.ble.BleRuntime
 import com.woyken.verkadapass.ble.BleUnlockService
-import com.woyken.verkadapass.nfc.VerkadaNfcService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -30,21 +26,10 @@ import kotlinx.coroutines.launch
 
 enum class AppScreen { Loading, EmailInput, MagicLinkInput, DoorList, TileSettings }
 
-data class NfcUiState(
-    val available: Boolean = false,
-    val enabled: Boolean = false,
-    val registering: Boolean = false,
-    val registered: Boolean = false,
-    val fingerprint: String? = null,
-    val message: String? = null,
-    val lastEvent: String? = null,
-    val tapCount: Int = 0,
-    val accessInfo: NfcAccessInfo? = null,
-)
-
 data class BleUiState(
     val available: Boolean = false,
     val enabled: Boolean = false,
+    val running: Boolean = false,
     val starting: Boolean = false,
     val registering: Boolean = false,
     val advertising: Boolean = false,
@@ -52,7 +37,6 @@ data class BleUiState(
     val registered: Boolean = false,
     val fingerprint: String? = null,
     val connectedReader: String? = null,
-    val lastReaderSerial: String? = null,
     val lastEvent: String? = null,
     val unlockCount: Int = 0,
     val message: String? = null,
@@ -70,7 +54,6 @@ data class AppUiState(
     val unlockingDoorId: String? = null,
     val unlockedDoorId: String? = null,
     val updateAvailable: RemoteBuild? = null,
-    val nfc: NfcUiState = NfcUiState(),
     val ble: BleUiState = BleUiState(),
 )
 
@@ -80,20 +63,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val api = VerkadaApi()
     private val updateChecker = UpdateChecker(application)
     private val favorites = application.getSharedPreferences("door_favorites", Context.MODE_PRIVATE)
-    private val nfcSettings = application.getSharedPreferences("verkada_nfc_settings", Context.MODE_PRIVATE)
     private val bleSettings =
         application.getSharedPreferences(BleUnlockService.PREFS, Context.MODE_PRIVATE)
-
-    /** HCE support is a package-manager feature, not just an NFC radio. */
-    private val nfcAvailable: Boolean =
-        application.packageManager.hasSystemFeature(PackageManager.FEATURE_NFC_HOST_CARD_EMULATION)
 
     private val bleAvailable: Boolean =
         application.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
 
     private val _state = MutableStateFlow(AppUiState(
         favoriteDoorIds = favorites.getStringSet("door_ids", emptySet())?.toSet() ?: emptySet(),
-        nfc = NfcUiState(available = nfcAvailable),
         ble = BleUiState(available = bleAvailable),
     ))
     val state: StateFlow<AppUiState> = _state
@@ -105,14 +82,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val saved = sessionStore.session.first()
             if (saved != null) {
                 // Refresh the SharedPreferences mirror used by widgets and the
-                // NFC service (the DataStore flow is not readable synchronously).
+                // BLE service (the DataStore flow is not readable synchronously).
                 sessionStore.save(saved)
                 _state.value = _state.value.copy(screen = AppScreen.DoorList, session = saved, email = saved.email)
-                setupNfc(saved)
                 setupBle(saved)
                 loadDoors(saved)
             } else {
-                applyNfcComponent(enabled = false)
                 BleUnlockService.stop(application)
                 _state.value = _state.value.copy(screen = AppScreen.EmailInput)
             }
@@ -167,7 +142,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             session = session,
                             email = session.email,
                         )
-                        setupNfc(session)
                         setupBle(session)
                         loadDoors(session)
                     },
@@ -240,177 +214,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun logout() {
         viewModelScope.launch {
             sessionStore.clear()
-            applyNfcComponent(enabled = false)
             BleUnlockService.stop(getApplication())
             BleRuntime.reset()
             _state.value = AppUiState(
                 screen = AppScreen.EmailInput,
                 favoriteDoorIds = _state.value.favoriteDoorIds,
-                nfc = NfcUiState(available = nfcAvailable, enabled = false),
                 ble = BleUiState(available = bleAvailable, enabled = false),
             )
-        }
-    }
-
-    // ---------------------------------------------------------------------
-    // NFC unlock (Host Card Emulation)
-    // ---------------------------------------------------------------------
-
-    fun setNfcEnabled(enabled: Boolean) {
-        val app = getApplication<Application>()
-        nfcSettings.edit().putBoolean(KEY_NFC_ENABLED, enabled).apply()
-        applyNfcComponent(enabled)
-        _state.value = _state.value.copy(
-            nfc = _state.value.nfc.copy(
-                enabled = enabled,
-                message = if (enabled) null else "Tap-to-unlock is off.",
-            ),
-        )
-        val session = _state.value.session ?: return
-        if (enabled) {
-            val key = NfcKeyStore.getOrCreate(app, session.userId)
-            _state.value = _state.value.copy(
-                nfc = _state.value.nfc.copy(
-                    fingerprint = key.shortFingerprint,
-                    registered = NfcKeyStore.isRegistered(app, session.userId, key),
-                ),
-            )
-            registerNfcKey(session, key)
-            loadNfcAccessInfo(session)
-        }
-    }
-
-    /** Re-reads the HCE diagnostic ring while the door list is on screen. */
-    fun refreshNfcStatus() {
-        val app = getApplication<Application>()
-        val lastEvent = NfcDiagnostics.lastEvent(app)
-        val tapCount = NfcDiagnostics.tapCount(app)
-        val nfc = _state.value.nfc
-        if (lastEvent == nfc.lastEvent && tapCount == nfc.tapCount) return
-        _state.value = _state.value.copy(
-            nfc = nfc.copy(lastEvent = lastEvent, tapCount = tapCount),
-        )
-    }
-
-    fun retryNfcRegistration() {
-        val session = _state.value.session ?: return
-        registerNfcKey(session)
-    }
-
-    /** Forgets the local X25519 key and registers a brand-new one. */
-    fun resetNfcKey() {
-        val session = _state.value.session ?: return
-        val app = getApplication<Application>()
-        NfcKeyStore.clear(app, session.userId)
-        val key = NfcKeyStore.getOrCreate(app, session.userId)
-        _state.value = _state.value.copy(
-            nfc = _state.value.nfc.copy(
-                fingerprint = key.shortFingerprint,
-                registered = false,
-                message = "Generated a new NFC key.",
-            ),
-        )
-        registerNfcKey(session, key)
-    }
-
-    private fun setupNfc(session: SessionData) {
-        val app = getApplication<Application>()
-        if (!nfcAvailable) {
-            applyNfcComponent(enabled = false)
-            _state.value = _state.value.copy(
-                nfc = _state.value.nfc.copy(
-                    available = false,
-                    enabled = false,
-                    message = "This phone does not support NFC card emulation.",
-                ),
-            )
-            return
-        }
-
-        val enabled = nfcSettings.getBoolean(KEY_NFC_ENABLED, true)
-        applyNfcComponent(enabled)
-        val key = NfcKeyStore.getOrCreate(app, session.userId)
-        _state.value = _state.value.copy(
-            nfc = _state.value.nfc.copy(
-                available = true,
-                enabled = enabled,
-                fingerprint = key.shortFingerprint,
-                registered = NfcKeyStore.isRegistered(app, session.userId, key),
-                lastEvent = NfcDiagnostics.lastEvent(app),
-                tapCount = NfcDiagnostics.tapCount(app),
-            ),
-        )
-        loadNfcAccessInfo(session)
-        if (enabled) {
-            registerNfcKey(session, key)
-        }
-    }
-
-    private fun loadNfcAccessInfo(session: SessionData) {
-        viewModelScope.launch {
-            api.fetchNfcAccessInfo(session).onSuccess { info ->
-                _state.value = _state.value.copy(
-                    nfc = _state.value.nfc.copy(accessInfo = info),
-                )
-            }
-        }
-    }
-
-    private fun registerNfcKey(session: SessionData, knownKey: com.woyken.verkadapass.data.NfcKeyPair? = null) {
-        if (_state.value.nfc.registering) return
-        val app = getApplication<Application>()
-        val key = knownKey ?: NfcKeyStore.getOrCreate(app, session.userId)
-        _state.value = _state.value.copy(
-            nfc = _state.value.nfc.copy(
-                registering = true,
-                fingerprint = key.shortFingerprint,
-                message = null,
-            ),
-        )
-        viewModelScope.launch {
-            val result = api.ensureNfcKeyRegistered(session, key.publicKeyHex, key.fingerprint)
-            result.fold(
-                onSuccess = { newlyRegistered ->
-                    NfcKeyStore.markRegistered(app, session.userId, key.fingerprint)
-                    _state.value = _state.value.copy(
-                        nfc = _state.value.nfc.copy(
-                            registering = false,
-                            registered = true,
-                            message = if (newlyRegistered) {
-                                "NFC key registered with Verkada."
-                            } else {
-                                "NFC key already registered."
-                            },
-                        ),
-                    )
-                },
-                onFailure = { e ->
-                    _state.value = _state.value.copy(
-                        nfc = _state.value.nfc.copy(
-                            registering = false,
-                            registered = NfcKeyStore.isRegistered(app, session.userId, key),
-                            message = "NFC key registration failed: ${e.message}",
-                        ),
-                    )
-                },
-            )
-        }
-    }
-
-    private fun applyNfcComponent(enabled: Boolean) {
-        val app = getApplication<Application>()
-        val component = ComponentName(app, VerkadaNfcService::class.java)
-        val desired = if (enabled) {
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-        } else {
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        }
-        try {
-            app.packageManager.setComponentEnabledSetting(component, desired, PackageManager.DONT_KILL_APP)
-        } catch (_: Exception) {
-            // Some OEMs refuse component toggles while the app is in the
-            // background. The service stays enabled; the toggle still governs
-            // registration and the UI state.
         }
     }
 
@@ -426,7 +236,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 message = if (enabled) null else "Hands-free unlock is off.",
             ),
         )
-        val session = _state.value.session ?: return
+        if (_state.value.session == null) return
         if (!enabled) {
             BleUnlockService.stop(getApplication())
             BleRuntime.update {
@@ -449,7 +259,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         startBleService()
-        registerBleKey(session)
     }
 
     fun ensureBleService() {
@@ -465,7 +274,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         startBleService()
         if (_state.value.ble.fingerprint == null) {
-            val key = BleKeyStore.getOrCreate(getApplication(), session.userId)
+            val key = loadBleKey(getApplication(), session.userId) ?: return
             _state.value = _state.value.copy(
                 ble = _state.value.ble.copy(fingerprint = key.shortFingerprint),
             )
@@ -476,21 +285,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val app = getApplication<Application>()
         val runtime = BleRuntime.state.value
         val session = _state.value.session
-        val key = session?.let { BleKeyStore.get(app, it.userId) }
+        val key = session?.let { runCatching { BleKeyStore.get(app, it.userId) }.getOrNull() }
         val lastEvent = BleDiagnostics.lastEvent(app)
         val unlockCount = BleDiagnostics.unlockCount(app)
         val current = _state.value.ble
+        val registered = if (key != null) {
+            session?.let { BleKeyStore.isRegistered(app, it.userId, key) } ?: false
+        } else {
+            false
+        }
         val updated = current.copy(
+            enabled = bleSettings.getBoolean(BleUnlockService.KEY_ENABLED, true),
+            running = runtime.enabled,
             starting = runtime.starting,
             advertising = runtime.advertising,
             gattReady = runtime.gattReady,
             connectedReader = runtime.connectedAddress,
-            lastReaderSerial = runtime.lastReaderSerial,
             lastEvent = lastEvent,
             unlockCount = unlockCount,
             fingerprint = key?.shortFingerprint ?: current.fingerprint,
-            registered = key != null && session != null &&
-                BleKeyStore.isRegistered(app, session.userId, key),
+            registered = registered,
             message = runtime.lastError ?: current.message,
         )
         if (updated != current) {
@@ -507,7 +321,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val session = _state.value.session ?: return
         val app = getApplication<Application>()
         BleKeyStore.clear(app, session.userId)
-        val key = BleKeyStore.getOrCreate(app, session.userId)
+        val key = loadBleKey(app, session.userId) ?: return
         _state.value = _state.value.copy(
             ble = _state.value.ble.copy(
                 fingerprint = key.shortFingerprint,
@@ -515,7 +329,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 message = "Generated a new BLE key.",
             ),
         )
-        registerBleKey(session)
+        // The running service still holds the old key; restart it so it loads
+        // and registers the new key before advertising.
+        BleUnlockService.stop(app)
+        if (_state.value.ble.enabled && BlePermissions.hasPeripheral(app)) {
+            startBleService()
+        }
     }
 
     fun onBlePermissionsDenied() {
@@ -532,7 +351,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val app = getApplication<Application>()
         val enabled = bleSettings.getBoolean(BleUnlockService.KEY_ENABLED, true)
         val hasPermissions = BlePermissions.hasPeripheral(app)
-        val key = BleKeyStore.getOrCreate(app, session.userId)
+        val key = loadBleKey(app, session.userId) ?: return
         _state.value = _state.value.copy(
             ble = _state.value.ble.copy(
                 available = bleAvailable,
@@ -550,19 +369,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (enabled && hasPermissions) {
             startBleService()
-            if (!BleKeyStore.isRegistered(app, session.userId, key)) {
-                registerBleKey(session)
-            }
         }
     }
 
     private fun registerBleKey(
         session: SessionData,
-        knownKey: com.woyken.verkadapass.data.BleKeyPair? = null,
+        knownKey: BleKeyPair? = null,
     ) {
         if (_state.value.ble.registering) return
         val app = getApplication<Application>()
-        val key = knownKey ?: BleKeyStore.getOrCreate(app, session.userId)
+        val key = knownKey ?: loadBleKey(app, session.userId) ?: return
         _state.value = _state.value.copy(
             ble = _state.value.ble.copy(
                 registering = true,
@@ -612,6 +428,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Loads/creates the Keystore-encrypted BLE key without crashing the UI. */
+    private fun loadBleKey(app: Application, userId: String): BleKeyPair? =
+        runCatching { BleKeyStore.getOrCreate(app, userId) }
+            .onFailure { error ->
+                _state.value = _state.value.copy(
+                    ble = _state.value.ble.copy(
+                        message = "Could not load/encrypt BLE key: ${error.message}",
+                    ),
+                )
+            }
+            .getOrNull()
+
     fun dismissError() {
         _state.value = _state.value.copy(error = null)
     }
@@ -646,9 +474,5 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
-    }
-
-    private companion object {
-        const val KEY_NFC_ENABLED = "nfc_enabled"
     }
 }

@@ -15,7 +15,6 @@ object BleDiagnostics {
     private const val PREFS_NAME = "verkada_ble_diagnostics"
     private const val KEY_LAST_EVENT = "last_event"
     private const val KEY_UNLOCK_COUNT = "unlock_count"
-    private const val KEY_LAST_UNLOCK_AT = "last_unlock_at"
 
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -38,7 +37,6 @@ object BleDiagnostics {
         prefs(context).edit()
             .putString(KEY_LAST_EVENT, line)
             .putInt(KEY_UNLOCK_COUNT, count)
-            .putLong(KEY_LAST_UNLOCK_AT, System.currentTimeMillis())
             .apply()
     }
 
@@ -52,8 +50,6 @@ object BleDiagnostics {
         prefs(context).getString(KEY_LAST_EVENT, null)
 
     fun unlockCount(context: Context): Int = prefs(context).getInt(KEY_UNLOCK_COUNT, 0)
-
-    fun lastUnlockAt(context: Context): Long = prefs(context).getLong(KEY_LAST_UNLOCK_AT, 0L)
 
     private fun timestamp(): String =
         SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())

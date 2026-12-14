@@ -35,22 +35,24 @@ establish a BLE connection, not just see a beacon.
 
 The readers also advertise Verkada's iBeacon (`AC3EF23C-70D8-4773-97AD-B9A566A0FB40`).
 The official app uses that only for the "Nearby Doors" UI; a button tap then
-calls the normal HTTP unlock with `{"unlockMethod":"nearby"}`. The server does
-not validate proximity, so a beacon-triggered HTTP call can open a door from
-several meters away. It is a separate feature, not hands-free BLE.
+calls the normal HTTP unlock with `{"unlockMethod":"nearby"}`. The official app
+does **not** auto-unlock from the beacon. An earlier shortcut in this app did
+call HTTP automatically on beacon detection; because the request has no
+proximity proof, that could open a door from several metres away and was
+removed. It is a separate path from hands-free BLE.
 
 ## Implementation in `verkada-pass-app`
 
 | File | Purpose |
 |---|---|
 | `data/BleCrypto.kt` | FD3A/1001/2000 UUIDs, BLE key type, 80-byte payload builder |
-| `data/BleKeyStore.kt` | per-user X25519 keypair in `verkada_ble_keys` (excluded from backup) |
+| `data/BleKeyStore.kt` | per-user X25519 keypair in `verkada_ble_keys`, encrypted with an Android Keystore AES-GCM key and excluded from backup |
 | `data/BleDiagnostics.kt` | last event / payload count, tag `VerkadaBle` |
 | `ble/BlePeripheralManager.kt` | GATT server + advertiser + reader write/read handling |
-| `ble/BleUnlockService.kt` | foreground `connectedDevice` service, key registration, BT state handling |
+| `ble/BleUnlockService.kt` | foreground `connectedDevice` service, key registration, BT state handling, advertising retry |
 | `ble/BlePermissions.kt` | advertise/connect runtime permissions |
-| `MainViewModel.kt` | BLE toggle, key registration/retry/reset, live status |
-| `ui/DoorListScreen.kt` | "Hands-free unlock" card with key + last reader/event |
+| `MainViewModel.kt` | BLE toggle, key status, retry/reset, live status |
+| `ui/DoorListScreen.kt` | "Hands-free unlock" card with key fingerprint, advertising/connected state, last event |
 
 ### Service behavior
 
@@ -77,6 +79,18 @@ and serial to `1001`, read the 80-byte payload from `2000`, and opened the
 door. The official Verkada Pass app was disabled for the test, so the unlock
 came from this app. Key registration showed `BLE key already registered`.
 
+Observed service log from the test build (the final write/read was confirmed by
+the door opening; the APDU log was not archived because adb disconnected):
+
+```text
+15:05:51 BLE key already registered (123086ce34e2)
+15:05:51 Starting BLE peripheral (key 123086ce34e2)
+15:05:51 Reader 14:13:0B:C0:3F:50 CONNECTED (fd3aReady=false)
+15:05:51 GATT server ready (FD3A)
+15:05:51 Cancelling early reader connection ... so it rediscovers FD3A
+15:05:51 BLE advertising started (FD3A + A4DD)
+```
+
 Useful diagnostics:
 
 ```powershell
@@ -85,8 +99,8 @@ adb shell run-as com.woyken.verkadapass cat shared_prefs/verkada_ble_diagnostics
 adb shell dumpsys bluetooth_manager | Select-String "GATT|Advertis|FD3A"
 ```
 
-The UI card shows the key fingerprint, whether advertising/GATT is ready,
-the connected reader, and the last payload/reader serial.
+The UI card shows the key fingerprint, advertising/connected state, and the
+last event (including the reader serial and payload result).
 
 ## Android requirements
 
@@ -99,9 +113,10 @@ the connected reader, and the last payload/reader serial.
 
 ## Coexistence with the official app
 
-Both apps register AID/FD3A. For BLE, the reader can connect to whichever app
-is hosting the FD3A GATT server. For a clean test (or if you want this app to be
-the hands-free client), disable the official app:
+Both apps advertise FD3A. The official app also registers NFC AID
+`A0000002471001`; this app no longer registers the NFC AID. For BLE, the reader
+can connect to whichever app is hosting the FD3A GATT server. For a clean test
+(or if you want this app to be the hands-free client), disable the official app:
 
 ```powershell
 adb shell pm disable-user --user 0 com.verkada.VerkadaPass

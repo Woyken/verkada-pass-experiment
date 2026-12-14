@@ -32,7 +32,10 @@ Relevant manifest permissions include:
 - `ACCESS_COARSE_LOCATION`
 - `NFC`
 
-For Android 12+, the app checks for:
+This list is the **official app's** manifest. The current third-party app declares
+BLE advertise/connect only (no NFC, no scan, no location).
+
+For Android 12+, the official app checks for:
 
 - `BLUETOOTH_CONNECT`
 - `BLUETOOTH_ADVERTISE`
@@ -502,7 +505,7 @@ Matches our current implementation. Notably:
 
 Live testing showed reader `14:13:0B:C0:3F:50` connecting within 2 ms of `openGattServer()` being called — before `addService()` and before `onServiceAdded` fires. The reader apparently cached the phone's BT address from a previous session. If the reader did service discovery during those 2–3 ms, it would have found an empty GATT server and given up.
 
-**Fix implemented**: `BlePeripheralManager.configure()` is now a `suspend` function. It opens the GATT server, calls `addService()`, and suspends on a `CompletableDeferred` until `onServiceAdded` fires before returning. Advertising only starts after the service is confirmed ready. Additionally, any connection that arrives before `serviceReady=true` is cancelled so the reader retries.
+**Fix implemented**: the test app's `BlePeripheralManager.configure()` (the production app's entry point is `start()`) is a `suspend` function. It opens the GATT server, calls `addService()`, and suspends on a `CompletableDeferred` until `onServiceAdded` fires before returning. Advertising only starts after the service is confirmed ready. Additionally, any connection that arrives before `serviceReady=true` is cancelled so the reader retries.
 
 ### Earlier bugs in the custom implementation (now fixed)
 
@@ -541,55 +544,21 @@ All of these have been corrected in the current `BlePeripheralManager.kt`.
   Android responded to reader's GATT discovery with an empty database;
   reader found no service, gave up, stayed idle
 
-### Service Changed + pre-init fix (current build, 2026-05-20)
+### Historical attempt: Service Changed + pre-init (2026-05-20, superseded)
 
-Two-layer fix implemented:
+The test app once tried pre-opening the GATT server at `MainViewModel` startup
+and registering Generic Attribute (0x1801) + Service Changed (0x2A05) before
+FD3A, to recover readers that connected to an empty database. That approach
+delayed FD3A registration by several seconds and is **not** what the shipped
+app does.
 
-**Layer 1 — Pre-open GATT server at ViewModel startup:**
-- `MainViewModel.init {}` launches `blePeripheral.prepareGattServer()` immediately
-- server + services are registered before any BLE unlock flow starts
-- by the time the reader connects, the server has been open for hundreds of ms
-
-**Layer 2 — Generic Attribute service + Service Changed indication:**
-- GATT server now registers two services in sequence:
-  1. Generic Attribute (0x1801) with Service Changed (0x2A05) — registered first (~6ms)
-  2. FD3A with chars 2000 + 1001 — registered second (~12ms)
-- If the reader connects during that window (before FD3A), it finds Generic Attribute and
-  (if BLE-compliant) subscribes to Service Changed via CCCD write
-- When FD3A is registered, any already-subscribed early connections receive a Service Changed
-  indication (handle range 0x0001–0xFFFF) to force complete GATT re-discovery
-- If the reader subscribes to Service Changed AFTER FD3A is already registered, the indication
-  is sent immediately in `onDescriptorWriteRequest`
-
-**Layer 3 — Write buffering for key-less server:**
-- If the reader writes to char 1001 before keys are configured (possible with pre-opened server),
-  the raw write is stored in `pendingRawWrites`
-- When `configure(bleKeys, userId)` is called, buffered writes are processed immediately
-- This allows the reader's write to be honoured even if it arrived before session HTTP calls
-
-**Layer 4 — advertising + configure before HTTP:**
-- `autoBleUnlockKnownDoors()` now calls `configure()` + `startAdvertising()` BEFORE
-  `api.listDoors()` and `ensureBleKeyRegistration()` HTTP calls (~3s total)
-- by the time HTTP finishes, the reader has had several seconds to discover, subscribe,
-  write to char 1001, and potentially trigger `onPayloadComputed` already
-- `peripheralUnlock.await()` returns immediately if the write already fired during HTTP
-
-**What to look for in next live test:**
-- `[INFO] onServiceAdded status=0 uuid=00001801-...` — Generic Attribute registered
-- `[INFO] onServiceAdded status=0 uuid=0000fd3a-...` — FD3A registered
-- `[INFO] device 14:13:0B:C0:3F:50 CONNECTED (fd3aReady=true|false)`
-- `[INFO] DESCRIPTOR WRITE ... char=00002a05 ... hex=0200` — reader subscribed to Service Changed
-- `[INFO] Sent Service Changed indication to 14:13:0B:C0:3F:50` — indication delivered
-- `[INFO] WRITE from 14:13:0B:C0:3F:50 char=00001001-...` — reader sent pubkey+serial; check `prepared=false` vs `prepared=true`
-- if `prepared=true`: look for `EXECUTE WRITE execute=true` followed by `processing prepared-write buffer`
-- `[INFO] READ from 14:13:0B:C0:3F:50 char=00002000-...` — reader read unlock payload
-- `[INFO] computed and stored 80-byte unlock payload` — crypto success
-
-**Alternative: reader skips Service Changed entirely**
-If the reader never sends a CCCD write to Service Changed, the indication path is unused.
-In that case, the pre-init fix (server open before reader arrives) is the only mechanism.
-If logs show the reader connects with `fd3aReady=true` (server already fully open), no
-Service Changed is needed and the reader should write directly to char 1001.
+The final implementation (2026-12-14) adds FD3A immediately after
+`openGattServer`, waits only for `onServiceAdded(FD3A)`, and cancels any reader
+that connected before FD3A was ready so it reconnects and rediscovers the
+complete service. It does not pre-register Generic Attribute. See
+[verkada-pass-handsfree-ble.md](verkada-pass-handsfree-ble.md). The earlier
+peripheral runs documented below remain useful evidence of the race and the
+reader's cached-address connection behavior.
 
 ### Beacon addresses confirmed at door
 
@@ -597,7 +566,7 @@ From unfiltered scans near the door:
 - `03:7D:F0:D2:DF:80` → beacon major/minor `49886/41906` → reader serial `DMLX-PHHJ-EX9L` (A door)
 - `2F:7E:2E:B1:D8:BA` → beacon major/minor `17620/26582` → reader serial `DMLD-HT99-NT7H` (B door)
 - Reader `14:13:0B:C0:3F:50` → this is the device that GATT-connected to the phone (confirmed live)
-- FD3B never appears in any scan (reader uses peripheral-to-phone direction exclusively for this site)
+- FD3B was not observed in any of the recorded scans (reader uses peripheral-to-phone direction at this site)
 
 ## Complete BLE central mode flow (np/ package trace)
 
@@ -640,7 +609,7 @@ For Apollo readers or DML readers with feature flag enabled:
 
 | State | Class | Action |
 |---|---|---|
-| DISCOVERED | `np.g(ScanResult)` | Extract serial from manufacturer data; check APL prefix or feature flag |
+| DISCOVERED | `np.g(ScanResult)` | Extract serial from raw scan-record [9:23] (manufacturer-data path was the older/fallback description); check APL prefix or feature flag |
 | SERIAL_NUMBER_READ | `np.g(String)` | Look up userId from `mVar.X` (serial→userId map); connect to reader |
 | CONNECTING | `np.c(i=1)` | Wait for connection established |
 | CONNECTED | `np.c(i=0)` | On `onServicesDiscovered` → transition to SERVICES_DISCOVERED |
@@ -720,31 +689,22 @@ adb shell am start -n 'com.woyken.verkadapasstestapp/.MainActivity' --ez 'com.wo
 adb shell tail -F /sdcard/Android/data/com.woyken.verkadapasstestapp/files/Documents/logs/verkada-pass-test-app.log
 ```
 
-## Current implementation status
+## Final implementation status (2026-12-14)
 
-The reverse-engineering side is complete:
+The reverse-engineering and the working implementation are complete:
 
-- Login, session, door listing, remote unlock, BLE key registration, BLE crypto fully traced from APK
-- GATT peripheral server implementation now matches APK exactly (char properties, permissions, order)
-- Race condition fixed: two-phase server open (Generic Attr first, then FD3A), `onServiceAdded` awaited
-- Prepared-write handling matches APK: accumulation in `preparedWriteBuffers`, processing on execute
-- Reader connection confirmed live: `14:13:0B:C0:3F:50` connects to phone's FD3A server
-- Full BLE central state machine traced: STATE_DISCOVERED → SERIAL_NUMBER_READ → CONNECTING → CONNECTED → SERVICES_DISCOVERED → READING_CHARACTERISTIC → WRITING_CHARACTERISTIC
-- ReaderPeripheral model fields confirmed from API
-- DML readers (our site) use peripheral mode (reader-as-central); Apollo readers use FD3B central path
-- Critical debugging step identified: **must force-stop `com.verkada.VerkadaPass` before testing**
+- Login, session, door listing, remote unlock, BLE key registration, BLE crypto traced from the APK
+- Final peripheral implementation: FD3A added immediately, `onServiceAdded(FD3A)` awaited,
+  early cached reader connections cancelled so they re-discover the completed service
+- Plain and prepared writes handled; plain-write buffer cleared after each unlock
+- Reader `14:13:0B:C0:3F:50` connected to the phone's FD3A server, wrote char `1001`,
+  read the 80-byte payload from `2000`, and the door opened
+- The official Verkada Pass app was disabled during the live test; the unlock came from
+  `verkada-pass-app`
+- Full BLE central state machine traced for Apollo readers (FD3B)
+- DML readers at this site use peripheral mode; Apollo readers use FD3B central
+- The official app's `BleService` competes for the reader connection, so force-stop/disable
+  `com.verkada.VerkadaPass` during tests
 
-The remaining live test to close this out:
-
-1. Force-stop the official Verkada app: `adb shell am force-stop com.verkada.VerkadaPass`
-2. Run the updated Android app with the phone at the door
-3. Verify reader reconnects and this time writes to char `1001`
-4. Verify payload is computed and stored
-5. Verify reader reads from char `2000`
-6. Door opens
-
-If the reader still does not write after force-stopping the official app, possible next steps:
-- Verify the BLE key is already registered (first run registers a new key; the backend must push it to the reader)
-- Consider registering the key and waiting a few seconds before advertising, in case the backend→reader sync takes time
-- Check if reader expects a specific device name or manufacturer data in the advertisement
-- Use `adb shell dumpsys bluetooth_manager` to verify the reader address is no longer in the connected devices list after the force-stop
+See [verkada-pass-handsfree-ble.md](verkada-pass-handsfree-ble.md) for the final code map,
+payload/crypto, and the live-result evidence.

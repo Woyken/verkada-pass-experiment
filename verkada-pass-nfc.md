@@ -1,13 +1,33 @@
 # Verkada Pass NFC Unlock
 
-Reverse-engineered from `com.verkada.VerkadaPass` **3.5.6** and implemented in
-[`verkada-pass-app`](verkada-pass-app/).
+> **Documentation only — NFC support is not included in the app.**
+>
+> This document records the reverse-engineered NFC HCE protocol and the evidence
+> gathered while it was being evaluated. The implementation was removed from
+> `verkada-pass-app` because the tested organization has Mobile NFC disabled and
+> the reader does not poll NFC for mobile credentials:
+>
+> - Command org config: `mobile-nfc-enabled=false` (BLE unlock is
+>   `ble-unlock-enabled=true`).
+> - User access profile: `MOBILE-NFC=false`, `BLUETOOTH=true`.
+> - Live tap test with a correct HCE service (AID registered, preferred service
+>   set, Observe Mode cleared): **zero** `HostEmulationManager`/APDU/polling
+>   events. The reader never started an NFC exchange.
+> - The official Verkada Pass app's successful unlock at the same site was
+>   Bluetooth (LE connection to the reader; with Bluetooth disabled it could not
+>   unlock). It does not answer NFC there either.
+>
+> The working feature on this site is
+> [hands-free BLE unlock](verkada-pass-handsfree-ble.md). The protocol below is
+> retained as evidence and would be usable if Mobile NFC were enabled for the
+> org, user, and door.
 
-The wire protocol was re-checked against **3.5.15** and **3.6.3** (current
-release at the time of writing): AID, APDU framing, INS/CLA rules, response byte
-layouts, status words, crypto, key storage, key type, fingerprint and the
-registration payload are unchanged. 3.6.x only added app-side permission gates
-and refactored package names.
+Reverse-engineered from `com.verkada.VerkadaPass` **3.5.6**. The wire protocol
+was re-checked against **3.5.15** and **3.6.3** (current release at the time of
+writing): AID, APDU framing, INS/CLA rules, response byte layouts, status words,
+crypto, key storage, key type, fingerprint and the registration payload are
+unchanged. 3.6.x only added app-side permission gates and refactored package
+names.
 
 ## Summary
 
@@ -65,10 +85,9 @@ Official app (`AndroidManifest.xml` + `res/xml/apdu_service.xml`):
 </host-apdu-service>
 ```
 
-This app implements `com.woyken.verkadapass.nfc.VerkadaNfcService` with the
-same AID and the same `other` category. The HCE component is declared disabled
-in the manifest and enabled when the in-app NFC toggle is on, so the app can be
-turned off without uninstalling it.
+The removed third-party implementation mirrored this with a `VerkadaNfcService`
+using the same AID and `other` category. It is no longer part of the app; the
+manifest and `res/xml/apdu_service.xml` were deleted.
 
 ## APDU protocol
 
@@ -136,9 +155,10 @@ reader public key, exactly as received (not decoded/normalised). The phone's
 public key is returned in the clear so the reader can look it up in its key
 registry.
 
-A known-answer test against PyNaCl/libusodium is in
-`app/src/test/java/com/woyken/verkadapass/data/NfcCryptoTest.kt`
-(`./gradlew testDebugUnitTest`).
+The X25519/session-key/HMAC primitives were verified against libsodium with the
+shared tests in `app/src/test/java/com/woyken/verkadapass/data/X25519CryptoTest.kt`.
+The NFC-specific AES user-id step is documented above but was removed with the
+NFC implementation, so it is not covered by the current test suite.
 
 ## Key registration
 
@@ -146,8 +166,8 @@ The keypair is stored locally per user:
 
 - Official: `EncryptedSharedPreferences` file `nfc_encryption_keys_<userId>`,
   entries named `ble_encryption_public_key` / `ble_encryption_private_key`.
-- This app: private `SharedPreferences` file `verkada_nfc_keys`, entry
-  `nfc_key_<userId>` = `publicHex:privateHex`.
+- Removed third-party implementation: private `SharedPreferences` file
+  `verkada_nfc_keys`, entry `nfc_key_<userId>` = `publicHex:privateHex`.
 
 Registration payload (`RegisterPublicNfcKeyRequest`):
 
@@ -177,131 +197,78 @@ take a few seconds (or a reader sync cycle) before a tap is accepted.
 
 The official app auto-registers when
 `user.nfcAccessAllowed && (org.mobileNfcUnlockEnabled || org.mobileNfcFastUnlockEnabled)`
-(no expiry, no retry loop; the next launch retries). This app attempts
-registration whenever the in-app NFC toggle is on and shows the server response
-plus the org/user flags it could read, which makes a disabled org easy to spot.
+(no expiry, no retry loop; the next launch retries). The removed third-party
+implementation attempted registration whenever its NFC toggle was on and showed
+the server response plus the org/user flags it could read.
 
 ### Security notes
 
 - The official app keeps the X25519 private key in `EncryptedSharedPreferences`
-  with an Android Keystore master key. This app uses a private preference file
-  and **excludes it from cloud backup and device transfer**
-  (`backup_rules.xml` / `data_extraction_rules.xml`): the NFC key is a device
-  credential and must not be cloned to another phone. A restored install
-  generates and registers a fresh keypair.
+  with an Android Keystore master key. The removed third-party implementation
+  used a private preference file and excluded it from cloud backup and device
+  transfer; the current app's backup rules only cover the BLE key.
 - The protocol has no phone-side nonce or replay counter; the HMAC covers the
   reader serial and the reader public key is static per tap. That is the
   official design — freshness is the reader's responsibility.
 - No NFC telemetry is sent after a tap. The reader/cloud is the only party that
   learns about it (the official app only vibrates/notifies locally).
 
-## Implementation map
+## Evaluation evidence (why NFC was dropped)
 
-| File | Purpose |
-|---|---|
-| `data/NfcCrypto.kt` | X25519, `crypto_kx` session keys, `crypto_auth`, AES user id, fingerprint |
-| `data/NfcKeyStore.kt` | per-user keypair persistence + registration marker |
-| `data/NfcDiagnostics.kt` | last tap result persisted for the UI (and `adb logcat -s VerkadaNfc`) |
-| `nfc/VerkadaNfcService.kt` | HCE state machine (AID, AA/55/E0 handlers, lock screen rule) |
-| `data/VerkadaApi.kt` | `GET`/`POST /{organizationId}/keys`, fingerprint check |
-| `MainViewModel.kt` | NFC toggle, key setup/registration, diagnostics polling |
-| `ui/DoorListScreen.kt` | "NFC unlock" card with key status and last tap |
-| `res/xml/apdu_service.xml` | HCE AID declaration |
-| `AndroidManifest.xml` | `NFC` permission + `HOST_APDU_SERVICE` component |
+The NFC implementation was built, installed, and tested on a Pixel 9 Pro against
+the org's DML readers (A/B doors). It was removed because the reader never
+started an NFC exchange:
 
-## Live test
-
-**Prerequisite:** Mobile NFC must be enabled in Verkada Command for the
-organization (Admin → Feature Manager → Mobile NFC), for the user's access
-profile, and for the door. If `mobile-nfc-enabled=false` or the user's
-`MOBILE-NFC=false`, the reader does not poll NFC for mobile credentials and no
-HCE app can complete a tap (verified live, see below).
-
-1. Install the new APK and log in.
-2. Open the door list. The **NFC unlock** card should read
-   `Ready — unlock your phone and tap the reader` and show a key fingerprint.
-   It shows a neutral note when Command reports Mobile NFC disabled. If it says
-   `NFC key registration failed`, read the message: the backend rejected the key
-   or the session expired.
-3. Turn system NFC on.
-4. If the official Verkada Pass app is installed on the same phone, both apps
-   register AID `A0000002471001` in the "other" category. Android has no
-   persistent default for "other" AIDs: it shows a one-shot chooser, and the
-   next tap asks again. While this app's activity is on screen it calls
-   `CardEmulation.setPreferredService(...)`, which wins the tap. For a reliable
-   tap with the app in the background, disable or uninstall the official app:
-
-   ```powershell
-   adb shell pm disable-user --user 0 com.verkada.VerkadaPass
-   # or: adb shell am force-stop com.verkada.VerkadaPass
-   ```
-5. Unlock the phone and turn the screen on (HCE is not routed with the screen
-   off on most OEM builds, even with `requireDeviceScreenOn="false"`).
-   Hold the top of the phone against the reader.
-6. The card shows `Last tap · N total` with either:
-   - `UNLOCK OK: serial=…, reader=AD34, status=0x00, userId=…` — reader opened
-     the door.
-   - `TAP FAILED: … (verify auth tag error)` — reader does not know this key yet
-     (wait for backend/reader sync, or tap again), or the org/user NFC permission
-     is off.
-   - No new event at all — APDUs never reached this app (wrong default app, NFC
-     off, app disabled, or phone locked with fast unlock off).
-
-Useful adb commands:
-
-```powershell
-# App-side APDU log (also persisted in the NFC card in the UI)
-adb logcat -s VerkadaNfc
-
-# Did Android register our AID at all?
-adb shell dumpsys nfc | Select-String "AID cache|A0000002471001|default service|Bound HCE|mIsSecureNfcEnabled"
-
-# Is the app force-stopped / hibernated?
-adb shell dumpsys package com.woyken.verkadapass | Select-String "stopped=|enabled="
-```
-
-`dumpsys nfc` should list `A0000002471001` under the AID cache with
-`com.woyken.verkadapass/.nfc.VerkadaNfcService` as the default service. If the
-official app is also listed and no default is chosen, the tap shows a chooser
-instead of reaching either app.
-
-### Live result at the tested site (2026-12-14)
-
-The implementation was tested on a Pixel 9 Pro against the org's DML readers
-(A/B doors). Result: **no NFC frames reached either app**, and the official app's
-unlock was Bluetooth, not NFC. Evidence:
-
-- `A0000002471001` was registered and `*DEFAULT*` for both apps, the HCE service
-  was created and `mIsObserveModeEnabled=false` while our app was foreground.
+- `dumpsys nfc`: AID `A0000002471001` was registered with the HCE service as
+  `*DEFAULT*`; while the app was foreground the preferred service was ours and
+  `mIsObserveModeEnabled=false`.
 - Tapping produced **zero** `HostEmulationManager` / APDU / polling events.
-- The official app unlocked the door while the logs showed a BLE connection to
-  the reader `14:13:0B:C0:3F:50`; with Bluetooth disabled the official app could
-  not unlock.
-- Command config at the time: `mobile-nfc-enabled=false`,
+- Command API at test time: `mobile-nfc-enabled=false`,
   `ble-unlock-enabled=true`, `user-auto-ble-unlock-enabled=true`; the user's
   access profile: `MOBILE-NFC=false`, `BLUETOOTH=true`.
+- The official Verkada Pass app's successful unlock at the same reader was
+  Bluetooth: the logs showed an LE connection to reader `14:13:0B:C0:3F:50`, and
+  with Bluetooth disabled the official app could not unlock.
 
-So the app-side protocol/crypto is correct, but the reader never polls NFC
-because Mobile NFC is disabled for that org/user. Enabling Mobile NFC in Command
-(plus the per-door NFC Unlock setting) is required before a live NFC tap can
-succeed. Bluetooth unlock continues to work through the official app.
+That is why the reader/phone never exchanged NFC frames: Mobile NFC is disabled
+for the org and user. Enabling Mobile NFC in Command (org, user, and door) would
+be required before a live NFC tap could succeed. The app now implements the
+working hands-free BLE path instead; see
+[verkada-pass-handsfree-ble.md](verkada-pass-handsfree-ble.md).
 
-### Pixel / Google Wallet Observe Mode
+### Pixel / Google Wallet Observe Mode (historical)
 
 On Android 15/16 with Google Wallet as the payment app, the phone enters **NFC
 Observe Mode** whenever no payment/NFC app is in front. In that state the reader
-field is not routed to HCE at all, even when the AID is registered. Our app
-clears it with `NfcAdapter.setObserveModeEnabled(false)` while its activity is
-resumed; Wallet re-enables it when the app backgrounds. Practical consequence:
-a tap test must be done with this app on screen, or with the official app
-removed and Observe Mode cleared by another means. This is phone-side behavior,
-independent of Verkada.
+field is not routed to HCE at all, even when the AID is registered. The removed
+implementation cleared it with `NfcAdapter.setObserveModeEnabled(false)` while
+its activity was resumed; Wallet re-enabled it when the app backgrounded. This
+is phone-side behavior, independent of Verkada.
 
-## Android/OEM notes
+### Diagnostic commands used
+
+```powershell
+# AID registration / routing / bound HCE services
+adb shell dumpsys nfc | Select-String "AID cache|A0000002471001|Bound HCE|mIsSecureNfcEnabled|mIsObserveModeEnabled"
+
+# Was the HCE service created?
+adb logcat -s VerkadaNfc
+```
+
+`dumpsys nfc` showed `A0000002471001` under the AID cache with the HCE service as
+default; no `HostEmulationManager` or APDU log followed a tap. The removed
+service's code and resources (`data/NfcCrypto.kt`, `data/NfcKeyStore.kt`,
+`data/NfcDiagnostics.kt`, `nfc/VerkadaNfcService.kt`, `res/xml/apdu_service.xml`,
+manifest `NFC` permission/service) are no longer part of the app.
+
+## HCE platform notes (historical)
+
+These notes apply to the removed HCE implementation and to the official app's
+NFC service, not to the current app.
 
 - HCE works without a foreground activity; the service is started by the NFC
-  stack when the reader selects the AID. The app must have been launched at
-  least once after install so the toggle can enable the component.
+  stack when the reader selects the AID. The removed app's toggle had to enable
+  its HCE component at least once after install.
 - `requireDeviceUnlock=false` / `requireDeviceScreenOn=false` let the service
   answer while locked, but the reader's CLA decides whether that is allowed.
 - Some OEMs only poll for "other" AIDs with the screen on. If nothing happens
@@ -324,5 +291,5 @@ independent of Verkada.
 | Key storage name | `ble_encryption_keys_<userId>` | `nfc_encryption_keys_<userId>` |
 | Crypto | X25519 + BLAKE2b + HMAC-SHA512/256 | identical |
 
-The keypairs are separate: registering the BLE key does not enable NFC, and vice
-versa.
+The keypairs are separate in the official app: registering the BLE key does not
+enable NFC, and vice versa. The current app has no NFC keypair.

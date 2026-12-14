@@ -18,15 +18,23 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.woyken.verkadapass.MainActivity
 import com.woyken.verkadapass.data.BleDiagnostics
+import com.woyken.verkadapass.data.BleKeyPair
 import com.woyken.verkadapass.data.BleKeyStore
+import com.woyken.verkadapass.data.SessionData
 import com.woyken.verkadapass.data.SessionStore
 import com.woyken.verkadapass.data.VerkadaApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Foreground service that keeps the FD3A peripheral alive so the reader can
@@ -42,7 +50,8 @@ class BleUnlockService : Service() {
         const val KEY_ENABLED = "ble_enabled"
 
         private const val CHANNEL_ID = "verkada_ble_unlock"
-        private const val NOTIFICATION_ID = 1002
+        private const val NOTIFICATION_ID = 1004
+        private const val RETRY_DELAY_MS = 5_000L
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(
@@ -60,7 +69,9 @@ class BleUnlockService : Service() {
     private val api = VerkadaApi()
     private lateinit var manager: BlePeripheralManager
 
-    private var started = false
+    private val operationMutex = Mutex()
+    private val started = AtomicBoolean(false)
+    private var watchdogJob: Job? = null
     private var receiverRegistered = false
 
     private val bluetoothReceiver = object : BroadcastReceiver() {
@@ -68,11 +79,22 @@ class BleUnlockService : Service() {
             when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
                 BluetoothAdapter.STATE_ON -> scope.launch { restartBle() }
                 BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
-                    manager.stop()
-                    BleRuntime.update {
-                        it.copy(advertising = false, gattReady = false, lastError = "Bluetooth is off")
+                    scope.launch {
+                        operationMutex.withLock {
+                            manager.stop()
+                            BleRuntime.update {
+                                it.copy(
+                                    advertising = false,
+                                    gattReady = false,
+                                    lastError = "Bluetooth is off",
+                                )
+                            }
+                            BleDiagnostics.record(
+                                applicationContext,
+                                "Bluetooth off; BLE peripheral stopped.",
+                            )
+                        }
                     }
-                    BleDiagnostics.record(applicationContext, "Bluetooth off; BLE peripheral stopped.")
                 }
             }
         }
@@ -83,44 +105,89 @@ class BleUnlockService : Service() {
         createChannel()
         manager = BlePeripheralManager(applicationContext)
         val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
-        ContextCompat.registerReceiver(this, bluetoothReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        ContextCompat.registerReceiver(
+            this,
+            bluetoothReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         receiverRegistered = true
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopBle()
+            // A "Turn off" from the notification is a persistent user choice.
+            getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ENABLED, false)
+                .apply()
+            scope.launch { stopBle() }
             return START_NOT_STICKY
         }
-        startForegroundCompat(createNotification())
+        try {
+            startForegroundCompat(createNotification())
+        } catch (error: Throwable) {
+            BleDiagnostics.recordError(
+                this,
+                "Cannot start foreground service: ${error.message}",
+            )
+            stopSelf()
+            return START_NOT_STICKY
+        }
         scope.launch { startBle() }
         return START_STICKY
     }
 
-    private suspend fun startBle() {
-        if (started) return
-        started = true
+    private suspend fun startBle() = operationMutex.withLock {
+        if (!started.compareAndSet(false, true)) {
+            // Already active: recover advertising if it was lost.
+            if (manager.isGattReady && !manager.isAdvertising) {
+                manager.startAdvertising()
+            }
+            return@withLock
+        }
 
         val enabled = getSharedPreferences(PREFS, MODE_PRIVATE)
             .getBoolean(KEY_ENABLED, true)
         if (!enabled) {
             BleDiagnostics.record(this, "Hands-free BLE is disabled; stopping service.")
-            stopBle()
-            return
+            stopBleLocked()
+            return@withLock
         }
         if (!BlePermissions.hasPeripheral(this)) {
             BleRuntime.update { it.copy(lastError = "Bluetooth permissions required") }
             BleDiagnostics.recordError(this, "Missing Bluetooth advertise/connect permission.")
-            stopBle()
-            return
+            stopBleLocked()
+            return@withLock
         }
         val session = SessionStore.peekCachedSession(this) ?: run {
             BleDiagnostics.record(this, "No session; stopping BLE service.")
-            stopBle()
-            return
+            stopBleLocked()
+            return@withLock
         }
 
-        val keys = BleKeyStore.getOrCreate(this, session.userId)
+        val keys = try {
+            BleKeyStore.getOrCreate(this, session.userId)
+        } catch (error: Throwable) {
+            BleDiagnostics.recordError(this, "Could not load/encrypt BLE key: ${error.message}")
+            BleRuntime.update { it.copy(lastError = "BLE key storage failed") }
+            stopBleLocked()
+            return@withLock
+        }
+
+        val bluetoothManager =
+            getSystemService(BLUETOOTH_SERVICE) as android.bluetooth.BluetoothManager
+        if (bluetoothManager.adapter?.isEnabled != true) {
+            // Stay foreground and wait for the state receiver. Try to enable
+            // the adapter like the official app does; ignore a false return.
+            runCatching { bluetoothManager.adapter?.enable() }
+            BleRuntime.update {
+                it.copy(enabled = true, starting = false, lastError = "Bluetooth is off")
+            }
+            BleDiagnostics.record(this, "Bluetooth is off; waiting for it to turn on.")
+            return@withLock
+        }
+
         BleRuntime.update {
             it.copy(
                 enabled = true,
@@ -130,14 +197,66 @@ class BleUnlockService : Service() {
             )
         }
 
-        // Register the BLE public key with Verkada before advertising when
-        // possible; the reader verifies against keys synced from the backend.
-        runCatching {
+        try {
+            // Open the peripheral before the key-registration network call so a
+            // reader that has the phone's cached address can connect promptly.
+            manager.start(keys, session.userId)
+            manager.startAdvertising()
+            BleRuntime.update { it.copy(starting = false, enabled = true) }
+            BleDiagnostics.record(this, "Hands-free BLE active (key ${keys.shortFingerprint}).")
+            startAdvertisingWatchdog()
+            // Registration is independent of advertising; update the marker
+            // and status when it completes.
+            scope.launch { registerKey(keys, session) }
+        } catch (error: Throwable) {
+            BleDiagnostics.recordError(this, "BLE start failed: ${error.message}")
+            runCatching { manager.stop() }
+            BleRuntime.update {
+                it.copy(
+                    enabled = true,
+                    starting = false,
+                    advertising = false,
+                    gattReady = false,
+                    lastError = error.message ?: "BLE start failed",
+                )
+            }
+            started.set(false)
+            scheduleRetry()
+        }
+    }
+
+    private fun startAdvertisingWatchdog() {
+        if (watchdogJob?.isActive == true) return
+        watchdogJob = scope.launch {
+            while (started.get()) {
+                delay(RETRY_DELAY_MS)
+                if (!started.get()) break
+                if (manager.isGattReady && !manager.isAdvertising) {
+                    BleDiagnostics.record(
+                        this@BleUnlockService,
+                        "Advertising is not active; retrying.",
+                    )
+                    manager.startAdvertising()
+                }
+            }
+        }
+    }
+
+    private suspend fun registerKey(keys: BleKeyPair, session: SessionData) {
+        val registration = withTimeoutOrNull(5_000L) {
             withContext(Dispatchers.IO) {
                 api.ensureBleKeyRegistered(session, keys.publicKeyHex, keys.fingerprint)
-                    .getOrThrow()
             }
-        }.onSuccess { newlyRegistered ->
+        }
+        if (registration == null) {
+            BleDiagnostics.recordError(
+                this,
+                "BLE key registration timed out (5s); hands-free stays active.",
+            )
+            BleRuntime.update { it.copy(lastError = "Key registration timed out") }
+            return
+        }
+        registration.onSuccess { newlyRegistered ->
             BleKeyStore.markRegistered(this, session.userId, keys.fingerprint)
             BleDiagnostics.record(
                 this,
@@ -150,44 +269,64 @@ class BleUnlockService : Service() {
         }.onFailure { error ->
             BleDiagnostics.recordError(
                 this,
-                "BLE key registration failed: ${error.message} (advertising anyway).",
+                "BLE key registration failed: ${error.message}",
             )
             BleRuntime.update { it.copy(lastError = "Key registration failed") }
         }
-
-        try {
-            manager.start(keys, session.userId)
-            manager.startAdvertising()
-            BleRuntime.update { it.copy(starting = false, enabled = true) }
-            BleDiagnostics.record(this, "Hands-free BLE active for ${session.email}.")
-        } catch (error: Throwable) {
-            BleDiagnostics.recordError(this, "BLE start failed: ${error.message}")
-            BleRuntime.update {
-                it.copy(starting = false, lastError = error.message ?: "BLE start failed")
-            }
-            stopBle()
-        }
     }
 
-    private suspend fun restartBle() {
-        if (!started) {
-            startBle()
-            return
+    private suspend fun restartBle() = operationMutex.withLock {
+        if (!started.get()) return@withLock
+        val session = SessionStore.peekCachedSession(this) ?: return@withLock
+        val keys = try {
+            BleKeyStore.getOrCreate(this, session.userId)
+        } catch (error: Throwable) {
+            BleDiagnostics.recordError(this, "Could not load/encrypt BLE key: ${error.message}")
+            return@withLock
         }
-        val session = SessionStore.peekCachedSession(this) ?: return
-        val keys = BleKeyStore.getOrCreate(this, session.userId)
-        runCatching {
+        val bluetoothManager =
+            getSystemService(BLUETOOTH_SERVICE) as android.bluetooth.BluetoothManager
+        if (bluetoothManager.adapter?.isEnabled != true) {
+            BleRuntime.update {
+                it.copy(enabled = true, starting = false, lastError = "Bluetooth is off")
+            }
+            return@withLock
+        }
+        try {
             manager.stop()
             manager.start(keys, session.userId)
             manager.startAdvertising()
+            BleRuntime.update { it.copy(enabled = true, starting = false) }
             BleDiagnostics.record(this, "BLE peripheral restarted after Bluetooth state change.")
-        }.onFailure {
-            BleDiagnostics.recordError(this, "BLE restart failed: ${it.message}")
+            startAdvertisingWatchdog()
+        } catch (error: Throwable) {
+            BleDiagnostics.recordError(this, "BLE restart failed: ${error.message}")
+            runCatching { manager.stop() }
+            BleRuntime.update {
+                it.copy(starting = false, advertising = false, gattReady = false, lastError = error.message)
+            }
+            started.set(false)
+            scheduleRetry()
         }
     }
 
-    private fun stopBle() {
-        started = false
+    private fun scheduleRetry() {
+        scope.launch {
+            delay(RETRY_DELAY_MS)
+            if (!started.get()) {
+                startBle()
+            }
+        }
+    }
+
+    private suspend fun stopBle() = operationMutex.withLock {
+        stopBleLocked()
+    }
+
+    private fun stopBleLocked() {
+        started.set(false)
+        watchdogJob?.cancel()
+        watchdogJob = null
         runCatching { manager.stop() }
         BleRuntime.update {
             it.copy(
@@ -203,6 +342,9 @@ class BleUnlockService : Service() {
     }
 
     override fun onDestroy() {
+        started.set(false)
+        watchdogJob?.cancel()
+        watchdogJob = null
         if (receiverRegistered) {
             runCatching { unregisterReceiver(bluetoothReceiver) }
             receiverRegistered = false
@@ -213,11 +355,6 @@ class BleUnlockService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        // Keep the peripheral alive after the task is swiped away.
-        super.onTaskRemoved(rootIntent)
-    }
 
     private fun startForegroundCompat(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

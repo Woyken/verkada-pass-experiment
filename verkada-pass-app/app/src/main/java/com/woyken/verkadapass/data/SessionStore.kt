@@ -20,7 +20,7 @@ class SessionStore(private val context: Context) {
 
         /**
          * Synchronous session read for components that cannot collect the
-         * DataStore flow (the NFC HostApduService must answer within milliseconds).
+         * DataStore flow (the BLE foreground service must read it synchronously).
          * [save] mirrors every session into this preference file for the widgets.
          */
         fun peekCachedSession(context: Context): SessionData? {
