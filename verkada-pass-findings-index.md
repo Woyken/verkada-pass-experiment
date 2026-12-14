@@ -28,6 +28,6 @@ registration, with no foreground BLE service or scanning.
 
 - The exact live redirect chain from `https://access.command.verkada.com/pass-app/magic-link?...` into the app deep link was not captured.
 - The BLE central reader-serial-to-user mapping source was not fully proven.
-- NFC unlock is understood end-to-end from static analysis (confirmed unchanged in 3.5.15 and 3.6.3) and crypto is verified against libsodium; a live reader tap is the final confirmation.
+- NFC unlock is understood end-to-end from static analysis (confirmed unchanged in 3.5.15 and 3.6.3) and crypto is verified against libsodium. Live testing on the tested site showed the reader never polls NFC because Command has `mobile-nfc-enabled=false` and the user has `MOBILE-NFC=false`; the official app's unlock there is Bluetooth. NFC requires enabling Mobile NFC in Command (org, user and door) before a live tap can succeed.
 
 Those gaps likely require a live capture with a real session.

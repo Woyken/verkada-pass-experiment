@@ -211,13 +211,18 @@ plus the org/user flags it could read, which makes a disabled org easy to spot.
 
 ## Live test
 
+**Prerequisite:** Mobile NFC must be enabled in Verkada Command for the
+organization (Admin → Feature Manager → Mobile NFC), for the user's access
+profile, and for the door. If `mobile-nfc-enabled=false` or the user's
+`MOBILE-NFC=false`, the reader does not poll NFC for mobile credentials and no
+HCE app can complete a tap (verified live, see below).
+
 1. Install the new APK and log in.
 2. Open the door list. The **NFC unlock** card should read
    `Ready — unlock your phone and tap the reader` and show a key fingerprint.
-   It also shows the server-side gates it could read: `org NFC on/off`,
-   `fast unlock on/off`, `user NFC on/off`. If it says
+   It shows a neutral note when Command reports Mobile NFC disabled. If it says
    `NFC key registration failed`, read the message: the backend rejected the key
-   (org/user NFC permission) or the session expired.
+   or the session expired.
 3. Turn system NFC on.
 4. If the official Verkada Pass app is installed on the same phone, both apps
    register AID `A0000002471001` in the "other" category. Android has no
@@ -259,6 +264,38 @@ adb shell dumpsys package com.woyken.verkadapass | Select-String "stopped=|enabl
 `com.woyken.verkadapass/.nfc.VerkadaNfcService` as the default service. If the
 official app is also listed and no default is chosen, the tap shows a chooser
 instead of reaching either app.
+
+### Live result at the tested site (2026-12-14)
+
+The implementation was tested on a Pixel 9 Pro against the org's DML readers
+(A/B doors). Result: **no NFC frames reached either app**, and the official app's
+unlock was Bluetooth, not NFC. Evidence:
+
+- `A0000002471001` was registered and `*DEFAULT*` for both apps, the HCE service
+  was created and `mIsObserveModeEnabled=false` while our app was foreground.
+- Tapping produced **zero** `HostEmulationManager` / APDU / polling events.
+- The official app unlocked the door while the logs showed a BLE connection to
+  the reader `14:13:0B:C0:3F:50`; with Bluetooth disabled the official app could
+  not unlock.
+- Command config at the time: `mobile-nfc-enabled=false`,
+  `ble-unlock-enabled=true`, `user-auto-ble-unlock-enabled=true`; the user's
+  access profile: `MOBILE-NFC=false`, `BLUETOOTH=true`.
+
+So the app-side protocol/crypto is correct, but the reader never polls NFC
+because Mobile NFC is disabled for that org/user. Enabling Mobile NFC in Command
+(plus the per-door NFC Unlock setting) is required before a live NFC tap can
+succeed. Bluetooth unlock continues to work through the official app.
+
+### Pixel / Google Wallet Observe Mode
+
+On Android 15/16 with Google Wallet as the payment app, the phone enters **NFC
+Observe Mode** whenever no payment/NFC app is in front. In that state the reader
+field is not routed to HCE at all, even when the AID is registered. Our app
+clears it with `NfcAdapter.setObserveModeEnabled(false)` while its activity is
+resumed; Wallet re-enables it when the app backgrounds. Practical consequence:
+a tap test must be done with this app on screen, or with the official app
+removed and Observe Mode cleared by another means. This is phone-side behavior,
+independent of Verkada.
 
 ## Android/OEM notes
 

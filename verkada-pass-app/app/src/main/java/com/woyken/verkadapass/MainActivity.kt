@@ -63,7 +63,13 @@ class MainActivity : ComponentActivity() {
             )
             val cardEmulation = CardEmulation.getInstance(adapter)
             cardEmulation.setPreferredService(this, component)
-        } catch (_: Throwable) {
+            // Google Wallet's Observe Mode pauses card emulation on this Pixel
+            // when no payment app is in front. Try to release it so a tap still
+            // reaches us after this activity goes to the background.
+            val observeModeCleared = adapter.setObserveModeEnabled(false)
+            android.util.Log.i("VerkadaNfc", "setObserveModeEnabled(false) -> $observeModeCleared")
+        } catch (e: Throwable) {
+            android.util.Log.w("VerkadaNfc", "setObserveModeEnabled(false) failed: ${e::class.java.simpleName}: ${e.message}")
             // Some OEMs (notably Samsung builds) ignore this; the NFC card in
             // the UI explains how to disable the official app instead.
         }

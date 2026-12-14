@@ -217,23 +217,16 @@ private fun NfcCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    nfc.accessInfo?.let { info ->
-                        val flags = buildList {
-                            info.orgNfcEnabled?.let { add("org NFC ${if (it) "on" else "off"}") }
-                            info.fastUnlockEnabled?.let { add("fast unlock ${if (it) "on" else "off"}") }
-                            info.userNfcAllowed?.let { add("user NFC ${if (it) "on" else "off"}") }
-                        }
-                        if (flags.isNotEmpty()) {
-                            Text(
-                                text = flags.joinToString(" · "),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (info.orgNfcEnabled == false || info.userNfcAllowed == false) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
+                    val nfcDisabledInCommand = nfc.accessInfo?.let {
+                        it.orgNfcEnabled == false || it.userNfcAllowed == false
+                    } == true
+                    if (nfcDisabledInCommand) {
+                        Text(
+                            text = "Command reports Mobile NFC disabled for this org/user. " +
+                                "The reader will not poll NFC until an admin enables it.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 Switch(
