@@ -26,7 +26,7 @@ A clean third-party Android app (`verkada-pass-app/`) that reproduces the Verkad
 2. Open the app → enter your work email → wait for the magic-link email
 3. Copy the full magic-link URL and paste it into the app
 4. Doors load automatically
-5. Enable **Hands-free unlock** and grant the Bluetooth advertise/connect permission; hold the phone ~2 cm from the reader
+5. Tap the Bluetooth indicator in the top bar, enable **Hands-free unlock**, and grant the Bluetooth advertise/connect permission; hold the phone ~2 cm from the reader (off by default)
 
 ### Widget & Tiles
 - **Widget**: long-press home screen → Widgets → Verkada Pass → pick a door during setup

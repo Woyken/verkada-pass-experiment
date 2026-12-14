@@ -78,6 +78,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var updateCheckStarted = false
 
     init {
+        if (BleUnlockService.migrateDefaults(application)) {
+            BleUnlockService.stop(application)
+        }
         viewModelScope.launch {
             val saved = sessionStore.session.first()
             if (saved != null) {
@@ -295,7 +298,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             false
         }
         val updated = current.copy(
-            enabled = bleSettings.getBoolean(BleUnlockService.KEY_ENABLED, true),
+            enabled = bleSettings.getBoolean(BleUnlockService.KEY_ENABLED, false),
             running = runtime.enabled,
             starting = runtime.starting,
             advertising = runtime.advertising,
@@ -349,7 +352,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun setupBle(session: SessionData) {
         val app = getApplication<Application>()
-        val enabled = bleSettings.getBoolean(BleUnlockService.KEY_ENABLED, true)
+        val enabled = bleSettings.getBoolean(BleUnlockService.KEY_ENABLED, false)
         val hasPermissions = BlePermissions.hasPeripheral(app)
         val key = loadBleKey(app, session.userId) ?: return
         _state.value = _state.value.copy(

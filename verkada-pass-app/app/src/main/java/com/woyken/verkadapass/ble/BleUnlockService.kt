@@ -49,9 +49,28 @@ class BleUnlockService : Service() {
         const val PREFS = "verkada_ble_settings"
         const val KEY_ENABLED = "ble_enabled"
 
+        private const val KEY_DEFAULTS_VERSION = "defaults_version"
+        private const val DEFAULTS_VERSION = 2
+
         private const val CHANNEL_ID = "verkada_ble_unlock"
         private const val NOTIFICATION_ID = 1004
         private const val RETRY_DELAY_MS = 5_000L
+
+        /**
+         * One-time migration so hands-free starts off for fresh installs and
+         * after an app update, even if the previous build had it enabled.
+         * Returns true when it reset the preference. Later launches keep the
+         * user's explicit choice.
+         */
+        fun migrateDefaults(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (prefs.getInt(KEY_DEFAULTS_VERSION, 0) >= DEFAULTS_VERSION) return false
+            prefs.edit()
+                .putBoolean(KEY_ENABLED, false)
+                .putInt(KEY_DEFAULTS_VERSION, DEFAULTS_VERSION)
+                .apply()
+            return true
+        }
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(
@@ -139,6 +158,9 @@ class BleUnlockService : Service() {
     }
 
     private suspend fun startBle() = operationMutex.withLock {
+        // Defense in depth for a sticky service restart before the UI opens:
+        // apply the off-by-default migration before reading the preference.
+        migrateDefaults(this)
         if (!started.compareAndSet(false, true)) {
             // Already active: recover advertising if it was lost.
             if (manager.isGattReady && !manager.isAdvertising) {
@@ -148,7 +170,7 @@ class BleUnlockService : Service() {
         }
 
         val enabled = getSharedPreferences(PREFS, MODE_PRIVATE)
-            .getBoolean(KEY_ENABLED, true)
+            .getBoolean(KEY_ENABLED, false)
         if (!enabled) {
             BleDiagnostics.record(this, "Hands-free BLE is disabled; stopping service.")
             stopBleLocked()

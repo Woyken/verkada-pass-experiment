@@ -105,6 +105,11 @@ with the on/off switch, service/advertising/GATT/reader state, key fingerprint
 and registration status, unlock count, last event, registration retry, and
 key reset.
 
+Hands-free is **off by default**: a one-time preference migration resets
+`ble_enabled` to `false` on fresh installs and after an app update (so an
+older build that had it enabled does not keep advertising after the update).
+After that, the user's choice is respected across launches.
+
 ## Android requirements
 
 - `BLUETOOTH_ADVERTISE` + `BLUETOOTH_CONNECT` runtime permissions (Android 12+),
