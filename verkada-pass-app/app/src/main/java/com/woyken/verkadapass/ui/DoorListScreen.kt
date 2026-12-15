@@ -31,7 +31,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
 import com.woyken.verkadapass.AppUiState
 import com.woyken.verkadapass.BleUiState
-import com.woyken.verkadapass.ble.BlePhyMode
 import com.woyken.verkadapass.data.DoorItem
 import com.woyken.verkadapass.data.buildBuildingSections
 import kotlinx.coroutines.delay
@@ -55,7 +54,6 @@ fun DoorListScreen(
     onResetBleKey: () -> Unit = {},
     onStartNearby: () -> Unit = {},
     onStopNearby: () -> Unit = {},
-    onPhyModeChange: (BlePhyMode) -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showBleSheet by remember { mutableStateOf(false) }
@@ -226,7 +224,6 @@ fun DoorListScreen(
                 onToggle = onToggleBle,
                 onRetry = onRetryBle,
                 onReset = onResetBleKey,
-                onPhyModeChange = onPhyModeChange,
             )
         }
     }
@@ -289,7 +286,6 @@ private fun BleStatusButton(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BleStatusSheet(
     ble: BleUiState,
@@ -297,7 +293,6 @@ private fun BleStatusSheet(
     onToggle: (Boolean) -> Unit,
     onRetry: () -> Unit,
     onReset: () -> Unit,
-    onPhyModeChange: (BlePhyMode) -> Unit,
 ) {
     var confirmReset by remember { mutableStateOf(false) }
     val status = bleStatusText(ble)
@@ -365,31 +360,6 @@ private fun BleStatusSheet(
                 },
             )
             BleStateRow("Unlocks", ble.unlockCount.toString())
-            BleStateRow("Advertise PHY", ble.phyMode.label)
-        }
-
-        HorizontalDivider()
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = "Advertising PHY experiment",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BlePhyMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = ble.phyMode == mode,
-                        onClick = { onPhyModeChange(mode) },
-                        label = { Text(mode.label) },
-                        enabled = ble.enabled && ble.available && hasSession,
-                    )
-                }
-            }
-            Text(
-                text = "Legacy 1M is the default. Coded PHY uses extended advertising on LE Coded PHY; Both runs legacy + coded together. Changing this restarts advertising.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
 
         ble.lastEvent?.let { event ->

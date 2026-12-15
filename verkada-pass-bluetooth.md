@@ -707,6 +707,42 @@ adb shell am start -n 'com.woyken.verkadapasstestapp/.MainActivity' --ez 'com.wo
 adb shell tail -F /sdcard/Android/data/com.woyken.verkadapasstestapp/files/Documents/logs/verkada-pass-test-app.log
 ```
 
+## Coded PHY advertising experiment (2026-12-15, negative result)
+
+We tested whether BLE 5 **LE Coded PHY** advertising could increase the
+hands-free range against a DML reader. Phone-side capability was not the
+blocker:
+
+- Pixel 9 Pro reports `isLeCodedPhySupported=true`,
+  `isLeExtendedAdvertisingSupported=true`, and
+  `isMultipleAdvertisementSupported=true`.
+- An experimental build advertised `FD3A` + `A4DD` with
+  `AdvertisingSetParameters`: `legacyMode=false`, connectable, primary PHY
+  `LE_CODED`, secondary PHY `LE_CODED`, interval 160 (100 ms), TX power 1 dBm.
+- `dumpsys bluetooth_manager` confirmed the active set:
+  `Primary Phy: LE_CODED`, `Secondary Phy: LE_CODED`, `Legacy: false`.
+- A `Both` mode also ran the legacy 1M set and the Coded set simultaneously.
+
+The reader did not unlock in Coded-only mode; at the door, the only reader
+event observed while Coded-only was active was a connect/disconnect from
+`FB:72:2D:73:8A:73`, with no successful unlock. Legacy 1M continued to work
+when selected. This strongly indicates the DML reader scans **legacy 1M
+advertising only** and does not perform BLE 5 extended scanning on Coded PHY
+(the official iOS and Android apps both use legacy advertising, and iOS
+CoreBluetooth does not expose PHY selection at all).
+
+The experimental mode selector and Coded-PHY advertising code were removed
+from the app; this note is the only remaining artifact. The test build was
+`1.0.108` and is no longer distributed. Notes for future testing:
+
+- `BLE key already registered` in the app log is normal, not an error; it is
+  emitted after each service restart when the backend already knows the key.
+- Android's public advertising API is already at its limits for the normal
+  path: `INTERVAL_MIN` is 160 (100 ms) and TX power can be at most 1 dBm.
+- The supported way to change unlock distance is the reader/door
+  **Unlock Proximity** setting in Command (Immediate/Near/Far/Custom RSSI),
+  not phone-side PHY changes.
+
 ## Final implementation status (2026-12-14)
 
 The reverse-engineering and the working implementation are complete:

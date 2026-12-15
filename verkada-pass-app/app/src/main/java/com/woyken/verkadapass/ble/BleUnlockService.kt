@@ -48,7 +48,6 @@ class BleUnlockService : Service() {
 
         const val PREFS = "verkada_ble_settings"
         const val KEY_ENABLED = "ble_enabled"
-        const val KEY_PHY_MODE = "ble_phy_mode"
 
         private const val KEY_DEFAULTS_VERSION = "defaults_version"
         private const val DEFAULTS_VERSION = 2
@@ -219,20 +218,14 @@ class BleUnlockService : Service() {
                 connectedAddress = null,
             )
         }
-        val phyMode = BlePhyMode.fromStorage(
-            getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_PHY_MODE, null),
-        )
 
         try {
             // Open the peripheral before the key-registration network call so a
             // reader that has the phone's cached address can connect promptly.
-            manager.start(keys, session.userId, phyMode)
+            manager.start(keys, session.userId)
             manager.startAdvertising()
             BleRuntime.update { it.copy(starting = false, enabled = true) }
-            BleDiagnostics.record(
-                this,
-                "Hands-free BLE active (key ${keys.shortFingerprint}, advertise=${phyMode.storageValue}).",
-            )
+            BleDiagnostics.record(this, "Hands-free BLE active (key ${keys.shortFingerprint}).")
             startAdvertisingWatchdog()
             // Registration is independent of advertising; update the marker
             // and status when it completes.
@@ -322,11 +315,8 @@ class BleUnlockService : Service() {
             return@withLock
         }
         try {
-            val phyMode = BlePhyMode.fromStorage(
-                getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_PHY_MODE, null),
-            )
             manager.stop()
-            manager.start(keys, session.userId, phyMode)
+            manager.start(keys, session.userId)
             manager.startAdvertising()
             BleRuntime.update { it.copy(enabled = true, starting = false) }
             BleDiagnostics.record(this, "BLE peripheral restarted after Bluetooth state change.")

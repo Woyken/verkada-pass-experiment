@@ -127,7 +127,6 @@ class MainActivity : ComponentActivity() {
                                 onResetBleKey = viewModel::resetBleKey,
                                 onStartNearby = viewModel::onStartNearbyScan,
                                 onStopNearby = viewModel::onStopNearbyScan,
-                                onPhyModeChange = viewModel::setBlePhyMode,
                             )
                         }
                         AppScreen.TileSettings -> {
