@@ -11,8 +11,9 @@ object NearbyPermissions {
 
     private const val PREFS_NAME = "verkada_nearby_permissions"
     private const val KEY_ASKED = "asked_once"
+    private const val KEY_DECLINED = "declined"
 
-    /** True once the first-run prompt has been shown (even if the user declined). */
+    /** True once the first-run explainer has been shown. */
     fun hasAsked(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_ASKED, false)
@@ -21,6 +22,18 @@ object NearbyPermissions {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_ASKED, true)
+            .apply()
+    }
+
+    /** True if the user declined the explainer or the system permission dialog. */
+    fun hasDeclined(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DECLINED, false)
+
+    fun markDeclined(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_DECLINED, true)
             .apply()
     }
 

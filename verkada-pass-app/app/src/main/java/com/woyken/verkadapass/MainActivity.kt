@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -25,6 +26,7 @@ import com.woyken.verkadapass.ble.NearbyPermissions
 import com.woyken.verkadapass.ui.DoorListScreen
 import com.woyken.verkadapass.ui.EmailInputScreen
 import com.woyken.verkadapass.ui.MagicLinkInputScreen
+import com.woyken.verkadapass.ui.NearbyConsentDialog
 import com.woyken.verkadapass.ui.TileSettingsScreen
 
 class MainActivity : ComponentActivity() {
@@ -49,16 +51,26 @@ class MainActivity : ComponentActivity() {
                     viewModel.onBlePermissionsDenied()
                 }
             }
+            var nearbyPermissionGranted by remember {
+                mutableStateOf(NearbyPermissions.has(this@MainActivity))
+            }
             val nearbyPermissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestMultiplePermissions(),
             ) {
+                val granted = NearbyPermissions.has(this@MainActivity)
+                nearbyPermissionGranted = granted
+                if (!granted) {
+                    NearbyPermissions.markDeclined(this@MainActivity)
+                }
                 viewModel.onNearbyPermissionsChanged()
             }
+            var showNearbyConsent by rememberSaveable { mutableStateOf(false) }
             var requestedBlePermissions by rememberSaveable { mutableStateOf(false) }
-            val askNearbyPermissions = {
-                if (!NearbyPermissions.has(this@MainActivity)) {
+            val openNearbyConsent = {
+                nearbyPermissionGranted = NearbyPermissions.has(this@MainActivity)
+                if (!nearbyPermissionGranted) {
                     NearbyPermissions.markAsked(this@MainActivity)
-                    nearbyPermissionLauncher.launch(NearbyPermissions.required())
+                    showNearbyConsent = true
                 }
             }
             MaterialTheme {
@@ -76,14 +88,16 @@ class MainActivity : ComponentActivity() {
                     }
 
                     LaunchedEffect(state.screen) {
-                        // First-run only. If declined, the user is asked again only
-                        // when they tap the Bluetooth indicator in the top bar.
+                        // Show the explainer once, and never auto-ask again after a
+                        // decline. Users can opt in later from the Bluetooth sheet.
+                        nearbyPermissionGranted = NearbyPermissions.has(this@MainActivity)
                         if (state.screen == AppScreen.DoorList &&
-                            !NearbyPermissions.has(this@MainActivity) &&
-                            !NearbyPermissions.hasAsked(this@MainActivity)
+                            !nearbyPermissionGranted &&
+                            !NearbyPermissions.hasAsked(this@MainActivity) &&
+                            !NearbyPermissions.hasDeclined(this@MainActivity)
                         ) {
                             NearbyPermissions.markAsked(this@MainActivity)
-                            nearbyPermissionLauncher.launch(NearbyPermissions.required())
+                            showNearbyConsent = true
                         }
                     }
 
@@ -129,12 +143,16 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                 },
-                                onRefreshBle = viewModel::refreshBleStatus,
+                                onRefreshBle = {
+                                    viewModel.refreshBleStatus()
+                                    nearbyPermissionGranted = NearbyPermissions.has(this@MainActivity)
+                                },
                                 onRetryBle = viewModel::retryBleRegistration,
                                 onResetBleKey = viewModel::resetBleKey,
                                 onStartNearby = viewModel::onStartNearbyScan,
                                 onStopNearby = viewModel::onStopNearbyScan,
-                                onAskNearbyPermissions = askNearbyPermissions,
+                                nearbyPermissionGranted = nearbyPermissionGranted,
+                                onEnableNearby = openNearbyConsent,
                             )
                         }
                         AppScreen.TileSettings -> {
@@ -145,6 +163,19 @@ class MainActivity : ComponentActivity() {
                                 nearbyGroups = state.nearbyGroups,
                             )
                         }
+                    }
+
+                    if (showNearbyConsent) {
+                        NearbyConsentDialog(
+                            onAllow = {
+                                showNearbyConsent = false
+                                nearbyPermissionLauncher.launch(NearbyPermissions.required())
+                            },
+                            onDismiss = {
+                                showNearbyConsent = false
+                                NearbyPermissions.markDeclined(this@MainActivity)
+                            },
+                        )
                     }
                 }
             }

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NearMe
+import androidx.compose.material.icons.filled.NearMeDisabled
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -54,7 +55,8 @@ fun DoorListScreen(
     onResetBleKey: () -> Unit = {},
     onStartNearby: () -> Unit = {},
     onStopNearby: () -> Unit = {},
-    onAskNearbyPermissions: () -> Unit = {},
+    nearbyPermissionGranted: Boolean = false,
+    onEnableNearby: () -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showBleSheet by remember { mutableStateOf(false) }
@@ -106,9 +108,12 @@ fun DoorListScreen(
                         ble = state.ble,
                         onClick = {
                             onRefreshBle()
-                            onAskNearbyPermissions()
                             showBleSheet = true
                         },
+                    )
+                    NearbyStatusButton(
+                        granted = nearbyPermissionGranted,
+                        onClick = onEnableNearby,
                     )
                     IconButton(onClick = onRefresh) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh")
@@ -226,6 +231,8 @@ fun DoorListScreen(
                 onToggle = onToggleBle,
                 onRetry = onRetryBle,
                 onReset = onResetBleKey,
+                nearbyPermissionGranted = nearbyPermissionGranted,
+                onEnableNearby = onEnableNearby,
             )
         }
     }
@@ -289,12 +296,45 @@ private fun BleStatusButton(
 }
 
 @Composable
+private fun NearbyStatusButton(
+    granted: Boolean,
+    onClick: () -> Unit,
+) {
+    if (granted) {
+        Box(
+            modifier = Modifier.size(48.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            BadgedBox(
+                badge = { Badge(containerColor = MaterialTheme.colorScheme.primary) },
+            ) {
+                Icon(
+                    imageVector = Icons.Default.NearMe,
+                    contentDescription = "Nearby doors on",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    } else {
+        IconButton(onClick = onClick) {
+            Icon(
+                imageVector = Icons.Default.NearMeDisabled,
+                contentDescription = "Nearby doors off - tap to enable",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            )
+        }
+    }
+}
+
+@Composable
 private fun BleStatusSheet(
     ble: BleUiState,
     hasSession: Boolean,
     onToggle: (Boolean) -> Unit,
     onRetry: () -> Unit,
     onReset: () -> Unit,
+    nearbyPermissionGranted: Boolean,
+    onEnableNearby: () -> Unit,
 ) {
     var confirmReset by remember { mutableStateOf(false) }
     val status = bleStatusText(ble)
@@ -362,6 +402,31 @@ private fun BleStatusSheet(
                 },
             )
             BleStateRow("Unlocks", ble.unlockCount.toString())
+        }
+
+        HorizontalDivider()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Nearby doors", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = if (nearbyPermissionGranted) {
+                        "On - close doors get a nearby icon and visited places sort to the top."
+                    } else {
+                        "Off - allow Bluetooth scanning and location to mark close doors and sort visited places."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (!nearbyPermissionGranted) {
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = onEnableNearby) {
+                    Text("Enable nearby")
+                }
+            }
         }
 
         ble.lastEvent?.let { event ->
