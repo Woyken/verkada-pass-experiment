@@ -104,16 +104,15 @@ fun DoorListScreen(
             TopAppBar(
                 title = { Text("Doors") },
                 actions = {
+                    if (!nearbyPermissionGranted) {
+                        NearbyStatusButton(onClick = onEnableNearby)
+                    }
                     BleStatusButton(
                         ble = state.ble,
                         onClick = {
                             onRefreshBle()
                             showBleSheet = true
                         },
-                    )
-                    NearbyStatusButton(
-                        granted = nearbyPermissionGranted,
-                        onClick = onEnableNearby,
                     )
                     IconButton(onClick = onRefresh) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh")
@@ -296,33 +295,13 @@ private fun BleStatusButton(
 }
 
 @Composable
-private fun NearbyStatusButton(
-    granted: Boolean,
-    onClick: () -> Unit,
-) {
-    if (granted) {
-        Box(
-            modifier = Modifier.size(48.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            BadgedBox(
-                badge = { Badge(containerColor = MaterialTheme.colorScheme.primary) },
-            ) {
-                Icon(
-                    imageVector = Icons.Default.NearMe,
-                    contentDescription = "Nearby doors on",
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
-    } else {
-        IconButton(onClick = onClick) {
-            Icon(
-                imageVector = Icons.Default.NearMeDisabled,
-                contentDescription = "Nearby doors off - tap to enable",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-            )
-        }
+private fun NearbyStatusButton(onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(
+            imageVector = Icons.Default.NearMeDisabled,
+            contentDescription = "Nearby doors off - tap to enable",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+        )
     }
 }
 

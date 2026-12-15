@@ -26,7 +26,7 @@ A clean third-party Android app (`verkada-pass-app/`) that reproduces the Verkad
 1. Install the APK from the release link above
 2. Open the app → enter your work email → wait for the magic-link email
 3. Copy the full magic-link URL and paste it into the app
-4. Doors load automatically; the first time, an explainer shows how nearby doors look and asks before Android's nearby-devices/location permission. If declined, nearby stays off and can be enabled later from **Enable nearby** in the Bluetooth sheet
+4. Doors load automatically; the first time, an explainer shows how nearby doors look and asks before Android's nearby-devices/location permission. If declined, nearby stays off (with a disabled nearby icon left of the Bluetooth icon) and can be enabled later from that icon or **Enable nearby** in the Bluetooth sheet
 5. Tap the Bluetooth indicator in the top bar, enable **Hands-free unlock**, and grant the Bluetooth advertise/connect permission; hold the phone ~2 cm from the reader (off by default)
 
 ### Widget & Tiles
