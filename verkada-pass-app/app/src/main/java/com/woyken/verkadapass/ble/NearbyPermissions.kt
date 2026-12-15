@@ -9,6 +9,21 @@ import androidx.core.content.ContextCompat
 /** Runtime permissions for the foreground iBeacon scan used for nearby doors. */
 object NearbyPermissions {
 
+    private const val PREFS_NAME = "verkada_nearby_permissions"
+    private const val KEY_ASKED = "asked_once"
+
+    /** True once the first-run prompt has been shown (even if the user declined). */
+    fun hasAsked(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ASKED, false)
+
+    fun markAsked(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ASKED, true)
+            .apply()
+    }
+
     fun required(): Array<String> {
         val permissions = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

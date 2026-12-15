@@ -55,7 +55,12 @@ class MainActivity : ComponentActivity() {
                 viewModel.onNearbyPermissionsChanged()
             }
             var requestedBlePermissions by rememberSaveable { mutableStateOf(false) }
-            var requestedNearbyPermissions by rememberSaveable { mutableStateOf(false) }
+            val askNearbyPermissions = {
+                if (!NearbyPermissions.has(this@MainActivity)) {
+                    NearbyPermissions.markAsked(this@MainActivity)
+                    nearbyPermissionLauncher.launch(NearbyPermissions.required())
+                }
+            }
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val state by viewModel.state.collectAsState()
@@ -71,11 +76,13 @@ class MainActivity : ComponentActivity() {
                     }
 
                     LaunchedEffect(state.screen) {
+                        // First-run only. If declined, the user is asked again only
+                        // when they tap the Bluetooth indicator in the top bar.
                         if (state.screen == AppScreen.DoorList &&
                             !NearbyPermissions.has(this@MainActivity) &&
-                            !requestedNearbyPermissions
+                            !NearbyPermissions.hasAsked(this@MainActivity)
                         ) {
-                            requestedNearbyPermissions = true
+                            NearbyPermissions.markAsked(this@MainActivity)
                             nearbyPermissionLauncher.launch(NearbyPermissions.required())
                         }
                     }
@@ -127,6 +134,7 @@ class MainActivity : ComponentActivity() {
                                 onResetBleKey = viewModel::resetBleKey,
                                 onStartNearby = viewModel::onStartNearbyScan,
                                 onStopNearby = viewModel::onStopNearbyScan,
+                                onAskNearbyPermissions = askNearbyPermissions,
                             )
                         }
                         AppScreen.TileSettings -> {

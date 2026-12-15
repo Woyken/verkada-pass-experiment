@@ -54,6 +54,7 @@ fun DoorListScreen(
     onResetBleKey: () -> Unit = {},
     onStartNearby: () -> Unit = {},
     onStopNearby: () -> Unit = {},
+    onAskNearbyPermissions: () -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showBleSheet by remember { mutableStateOf(false) }
@@ -105,6 +106,7 @@ fun DoorListScreen(
                         ble = state.ble,
                         onClick = {
                             onRefreshBle()
+                            onAskNearbyPermissions()
                             showBleSheet = true
                         },
                     )
