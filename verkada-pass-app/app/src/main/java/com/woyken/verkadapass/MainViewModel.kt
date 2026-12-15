@@ -25,6 +25,7 @@ import com.woyken.verkadapass.data.nearbyNeedsActivation
 import com.woyken.verkadapass.data.nearbyPlaceKey
 import com.woyken.verkadapass.ble.BlePermissions
 import com.woyken.verkadapass.ble.BleRuntime
+import com.woyken.verkadapass.ble.BlePhyMode
 import com.woyken.verkadapass.ble.BleUnlockService
 import com.woyken.verkadapass.ble.NearbyBeaconScanner
 import com.woyken.verkadapass.ble.NearbyPermissions
@@ -52,6 +53,7 @@ data class BleUiState(
     val lastEvent: String? = null,
     val unlockCount: Int = 0,
     val message: String? = null,
+    val phyMode: BlePhyMode = BlePhyMode.LEGACY,
 )
 
 data class AppUiState(
@@ -481,9 +483,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             fingerprint = key?.shortFingerprint ?: current.fingerprint,
             registered = registered,
             message = runtime.lastError ?: current.message,
+            phyMode = BlePhyMode.fromStorage(
+                bleSettings.getString(BleUnlockService.KEY_PHY_MODE, null),
+            ),
         )
         if (updated != current) {
             _state.value = _state.value.copy(ble = updated)
+        }
+    }
+
+    fun setBlePhyMode(mode: BlePhyMode) {
+        bleSettings.edit()
+            .putString(BleUnlockService.KEY_PHY_MODE, mode.storageValue)
+            .apply()
+        _state.value = _state.value.copy(
+            ble = _state.value.ble.copy(phyMode = mode, message = null),
+        )
+        if (_state.value.session == null) return
+        if (!BleRuntime.state.value.enabled) return
+        val app = getApplication<Application>()
+        BleUnlockService.stop(app)
+        BleRuntime.reset()
+        if (_state.value.ble.enabled && BlePermissions.hasPeripheral(app)) {
+            viewModelScope.launch {
+                delay(300)
+                if (_state.value.ble.enabled && _state.value.session != null) {
+                    startBleService()
+                }
+            }
         }
     }
 
@@ -535,6 +562,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 registered = BleKeyStore.isRegistered(app, session.userId, key),
                 lastEvent = BleDiagnostics.lastEvent(app),
                 unlockCount = BleDiagnostics.unlockCount(app),
+                phyMode = BlePhyMode.fromStorage(
+                    bleSettings.getString(BleUnlockService.KEY_PHY_MODE, null),
+                ),
                 message = when {
                     !bleAvailable -> "This phone does not support Bluetooth LE."
                     enabled && !hasPermissions -> "Bluetooth advertise/connect permissions are required."

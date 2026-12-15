@@ -13,6 +13,9 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.AdvertisingSet
+import android.bluetooth.le.AdvertisingSetCallback
+import android.bluetooth.le.AdvertisingSetParameters
 import android.content.Context
 import android.os.ParcelUuid
 import com.woyken.verkadapass.data.BLE_ADVERTISED_SERVICE_UUID
@@ -52,9 +55,13 @@ class BlePeripheralManager(
     private val adapter: BluetoothAdapter? get() = bluetoothManager.adapter
 
     private var activeAdvertiseCallback: AdvertiseCallback? = null
+    private var legacyAdvertisingOk = false
+    private var activeAdvertisingSetCallback: AdvertisingSetCallback? = null
+    private var activeAdvertisingSet: AdvertisingSet? = null
+    private var extendedAdvertisingOk = false
+    private var advertisePhy = BlePhyMode.LEGACY
     private var activeGattServer: BluetoothGattServer? = null
     private var fd3aReady = false
-    private var advertisingOk = false
 
     private var bleKeys: BleKeyPair? = null
     private var userId: String? = null
@@ -66,16 +73,21 @@ class BlePeripheralManager(
 
     private val startMutex = Mutex()
 
-    val isAdvertising: Boolean get() = advertisingOk
+    val isAdvertising: Boolean get() = legacyAdvertisingOk || extendedAdvertisingOk
     val isGattReady: Boolean get() = fd3aReady
 
     /**
      * Opens the GATT server for FD3A and waits until the service is registered.
      * Advertising must only start after this returns.
      */
-    suspend fun start(keys: BleKeyPair, currentUserId: String) = startMutex.withLock {
+    suspend fun start(
+        keys: BleKeyPair,
+        currentUserId: String,
+        phyMode: BlePhyMode = BlePhyMode.LEGACY,
+    ) = startMutex.withLock {
         bleKeys = keys
         userId = currentUserId
+        advertisePhy = phyMode
         BleRuntime.update {
             it.copy(enabled = true, starting = true, lastError = null, connectedAddress = null)
         }
@@ -95,8 +107,17 @@ class BlePeripheralManager(
             BleDiagnostics.recordError(context, "LE advertising is not supported on this adapter.")
             return
         }
-        if (activeAdvertiseCallback != null) return
+        val mode = advertisePhy
+        if (mode == BlePhyMode.LEGACY || mode == BlePhyMode.BOTH) {
+            startLegacyAdvertising(advertiser)
+        }
+        if (mode == BlePhyMode.CODED || mode == BlePhyMode.BOTH) {
+            startExtendedCodedAdvertising(advertiser)
+        }
+    }
 
+    private fun startLegacyAdvertising(advertiser: android.bluetooth.le.BluetoothLeAdvertiser) {
+        if (activeAdvertiseCallback != null) return
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
             .setConnectable(true)
@@ -113,16 +134,16 @@ class BlePeripheralManager(
 
         val callback = object : AdvertiseCallback() {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
-                advertisingOk = true
-                BleRuntime.update { it.copy(advertising = true, lastError = null) }
+                legacyAdvertisingOk = true
+                BleRuntime.update { it.copy(advertising = isAdvertising, lastError = null) }
                 BleDiagnostics.record(context, "BLE advertising started (FD3A + A4DD).")
             }
 
             override fun onStartFailure(errorCode: Int) {
                 activeAdvertiseCallback = null
-                advertisingOk = false
+                legacyAdvertisingOk = false
                 BleRuntime.update {
-                    it.copy(advertising = false, lastError = "Advertise error $errorCode")
+                    it.copy(advertising = isAdvertising, lastError = "Advertise error $errorCode")
                 }
                 BleDiagnostics.recordError(context, "BLE advertising failed: error=$errorCode")
             }
@@ -131,12 +152,119 @@ class BlePeripheralManager(
         advertiser.startAdvertising(settings, data, callback)
     }
 
+    /**
+     * Experimental: extended connectable advertising on LE Coded PHY.
+     * The reader must support BLE 5 extended scanning on Coded PHY to see it.
+     */
+    private fun startExtendedCodedAdvertising(
+        advertiser: android.bluetooth.le.BluetoothLeAdvertiser,
+    ) {
+        if (activeAdvertisingSetCallback != null) return
+        val bluetoothAdapter = adapter ?: return
+        if (!bluetoothAdapter.isLeCodedPhySupported()) {
+            BleRuntime.update {
+                it.copy(advertising = isAdvertising, lastError = "LE Coded PHY is not supported")
+            }
+            BleDiagnostics.recordError(
+                context,
+                "LE Coded PHY advertising is not supported on this phone.",
+            )
+            return
+        }
+        BleDiagnostics.recordDebug(
+            context,
+            "Coded PHY support: leCoded=true, extendedAdv=${bluetoothAdapter.isLeExtendedAdvertisingSupported()}, multiAdv=${bluetoothAdapter.isMultipleAdvertisementSupported()}",
+        )
+        val params = try {
+            AdvertisingSetParameters.Builder()
+                .setLegacyMode(false)
+                .setConnectable(true)
+                .setScannable(false)
+                .setPrimaryPhy(BluetoothDevice.PHY_LE_CODED)
+                .setSecondaryPhy(BluetoothDevice.PHY_LE_CODED)
+                .setInterval(AdvertisingSetParameters.INTERVAL_LOW)
+                .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_HIGH)
+                .build()
+        } catch (error: Throwable) {
+            BleRuntime.update {
+                it.copy(advertising = isAdvertising, lastError = "Coded advertise config error: ${error.message}")
+            }
+            BleDiagnostics.recordError(
+                context,
+                "Could not build Coded PHY advertising parameters: ${error.message}",
+            )
+            return
+        }
+        val data = AdvertiseData.Builder()
+            .addServiceUuid(ParcelUuid.fromString(BLE_UNLOCK_SERVICE_UUID))
+            .addServiceUuid(ParcelUuid.fromString(BLE_ADVERTISED_SERVICE_UUID))
+            .setIncludeDeviceName(false)
+            .build()
+        val callback = object : AdvertisingSetCallback() {
+            override fun onAdvertisingSetStarted(
+                advertisingSet: AdvertisingSet?,
+                txPower: Int,
+                status: Int,
+            ) {
+                if (status == AdvertisingSetCallback.ADVERTISE_SUCCESS) {
+                    activeAdvertisingSet = advertisingSet
+                    extendedAdvertisingOk = true
+                    BleRuntime.update { it.copy(advertising = isAdvertising, lastError = null) }
+                    BleDiagnostics.record(
+                        context,
+                        "Coded PHY advertising started (FD3A + A4DD, txPower=${txPower}dBm).",
+                    )
+                } else {
+                    activeAdvertisingSetCallback = null
+                    activeAdvertisingSet = null
+                    extendedAdvertisingOk = false
+                    BleRuntime.update {
+                        it.copy(advertising = isAdvertising, lastError = "Coded advertise error $status")
+                    }
+                    BleDiagnostics.recordError(
+                        context,
+                        "Coded PHY advertising failed: status=$status",
+                    )
+                }
+            }
+
+            override fun onAdvertisingSetStopped(advertisingSet: AdvertisingSet?) {
+                if (activeAdvertisingSetCallback === this) {
+                    activeAdvertisingSetCallback = null
+                    activeAdvertisingSet = null
+                    extendedAdvertisingOk = false
+                    BleRuntime.update { it.copy(advertising = isAdvertising) }
+                }
+            }
+        }
+        try {
+            advertiser.startAdvertisingSet(params, data, null, null, null, callback)
+            activeAdvertisingSetCallback = callback
+        } catch (error: Throwable) {
+            extendedAdvertisingOk = false
+            activeAdvertisingSetCallback = null
+            BleRuntime.update {
+                it.copy(advertising = isAdvertising, lastError = "Coded advertise error: ${error.message}")
+            }
+            BleDiagnostics.recordError(
+                context,
+                "Coded PHY advertising failed: ${error.message}",
+            )
+        }
+    }
+
     fun stop() {
         activeAdvertiseCallback?.let { callback ->
             runCatching { adapter?.bluetoothLeAdvertiser?.stopAdvertising(callback) }
         }
         activeAdvertiseCallback = null
-        advertisingOk = false
+        legacyAdvertisingOk = false
+        activeAdvertisingSetCallback?.let { callback ->
+            runCatching { adapter?.bluetoothLeAdvertiser?.stopAdvertisingSet(callback) }
+        }
+        activeAdvertisingSetCallback = null
+        activeAdvertisingSet = null
+        extendedAdvertisingOk = false
 
         activeGattServer?.let { server ->
             runCatching {
