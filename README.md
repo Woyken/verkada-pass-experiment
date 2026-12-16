@@ -17,8 +17,8 @@ A clean third-party Android app (`verkada-pass-app/`) that reproduces the Verkad
 - Magic-link login (paste the URL from your email)
 - Session persistence — skip login on next launch
 - Door list with one-tap unlock
-- **Hands-free BLE unlock** — hold the phone ~2 cm from the reader; the app advertises FD3A and serves the unlock GATT exchange in a background service
-- **Building & floor groups + nearby doors** — every door list groups doors under their building and floor (names from Verkada app-init); starred locations come first, visited locations follow in recency order, then the rest alphabetically, and a live nearby icon appears left of Unlock while that door's iBeacon is in range
+- **Paired hands-free BLE unlock** — off by default. Turn it on from the sensor icon, then pair specific doors from the prompt after a successful tap Unlock. Android holds a filtered `PendingIntent` BLE scan for those paired readers; a short-lived JobScheduler job advertises FD3A and serves the unlock GATT exchange only while a paired reader iBeacon is nearby, then stops. Hold the phone ~2 cm from the paired reader to unlock. An active indicator shows when hands-free is armed or connected.
+- **Building & floor groups + nearby doors** — every door list groups doors under their building and floor (names from Verkada app-init); starred locations come first, visited locations follow in recency order, then the rest alphabetically, and a live nearby icon appears left of Unlock while that door's iBeacon is in range. Nearby Doors is off by default and uses passive scanning on Android 16 QPR2+.
 - **Home screen widget** — 1×1 widget per door, tap to unlock
 - **Quick Settings tiles** — up to 4 tiles, each assigned to a door
 
@@ -26,8 +26,8 @@ A clean third-party Android app (`verkada-pass-app/`) that reproduces the Verkad
 1. Install the APK from the release link above
 2. Open the app → enter your work email → wait for the magic-link email
 3. Copy the full magic-link URL and paste it into the app
-4. Doors load automatically; the first time, an explainer shows how nearby doors look and asks before Android's nearby-devices/location permission. If declined, nearby stays off (with a disabled nearby icon left of the Bluetooth icon) and can be enabled later from that icon or **Enable nearby** in the Bluetooth sheet
-5. Tap the Bluetooth indicator in the top bar, enable **Hands-free unlock**, and grant the Bluetooth advertise/connect permission; hold the phone ~2 cm from the reader (off by default)
+4. Doors load automatically. Nearby doors and paired hands-free are both **off by default**. Tap the disabled nearby icon in the top bar (left of the hands-free sensor icon) to read its intro and turn it on; Android will then ask for Nearby devices and location permission. Nearby can also be toggled in the hands-free sheet.
+5. Tap the disabled sensor icon in the top bar to read the paired hands-free intro and turn it on; grant Nearby devices + location permission when asked. Then tap **Unlock** on a door once and choose **Pair this door** — after that, holding the phone ~2 cm from that paired reader unlocks hands-free without opening the app. The hands-free sheet shows paired doors, live status and allows removing pairings or turning the feature off.
 
 ### Widget & Tiles
 - **Widget**: long-press home screen → Widgets → Verkada Pass → pick a door during setup

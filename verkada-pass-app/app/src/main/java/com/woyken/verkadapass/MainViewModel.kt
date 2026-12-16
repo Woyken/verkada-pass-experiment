@@ -26,8 +26,13 @@ import com.woyken.verkadapass.data.nearbyPlaceKey
 import com.woyken.verkadapass.ble.BlePermissions
 import com.woyken.verkadapass.ble.BleRuntime
 import com.woyken.verkadapass.ble.BleUnlockService
+import com.woyken.verkadapass.ble.DoorPairingStore
+import com.woyken.verkadapass.ble.DoorPresence
 import com.woyken.verkadapass.ble.NearbyBeaconScanner
+import com.woyken.verkadapass.ble.PairedBeacon
+import com.woyken.verkadapass.ble.PairedScanManager
 import com.woyken.verkadapass.ble.NearbyPermissions
+import com.woyken.verkadapass.ble.PairedDoor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +46,8 @@ enum class AppScreen { Loading, EmailInput, MagicLinkInput, DoorList, TileSettin
 data class BleUiState(
     val available: Boolean = false,
     val enabled: Boolean = false,
+    val pairedDoors: List<PairedDoor> = emptyList(),
+    val presentDoorIds: Set<String> = emptySet(),
     val running: Boolean = false,
     val starting: Boolean = false,
     val registering: Boolean = false,
@@ -71,6 +78,8 @@ data class AppUiState(
     val nearbyGroups: List<List<String>> = emptyList(),
     /** Doors whose beacon is currently being seen (live nearby tag). */
     val liveNearbyDoorIds: Set<String> = emptySet(),
+    /** Door whose tap-unlock success should offer CDM pairing. */
+    val pairPromptDoor: DoorItem? = null,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -79,9 +88,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val api = VerkadaApi()
     private val updateChecker = UpdateChecker(application)
     private val favorites = application.getSharedPreferences("door_favorites", Context.MODE_PRIVATE)
-    private val bleSettings =
-        application.getSharedPreferences(BleUnlockService.PREFS, Context.MODE_PRIVATE)
     private val nearbyStore = NearbyStore(application)
+    private val doorPairingStore = DoorPairingStore(application)
     private val nearbyScanner = NearbyBeaconScanner(application)
     private val nearbyLock = Any()
     private val pendingNearby = linkedSetOf<String>()
@@ -112,6 +120,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (BleUnlockService.migrateDefaults(application)) {
             BleUnlockService.stop(application)
         }
+        NearbyPermissions.migrateDefaults(application)
         nearbyHistory = nearbyStore.load()
         historySnapshot = nearbyHistory
         if (nearbyHistory.groups.isNotEmpty()) {
@@ -233,6 +242,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             result.fold(
                 onSuccess = {
                     _state.value = _state.value.copy(unlockingDoorId = null, unlockedDoorId = door.accessPointId)
+                    maybePromptDoorPairing(door)
                     // Clear success indicator after 3 seconds
                     kotlinx.coroutines.delay(3000)
                     if (_state.value.unlockedDoorId == door.accessPointId) {
@@ -246,6 +256,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun maybePromptDoorPairing(door: DoorItem) {
+        val app = getApplication<Application>()
+        if (PairedBeacon.serialForDoor(door) == null) return
+        if (_state.value.pairPromptDoor != null) return
+        if (doorPairingStore.findForDoor(door.accessPointId) != null) return
+        if (doorPairingStore.isDismissed(door.accessPointId)) return
+        if (!BleUnlockService.isEnabled(app)) return
+        _state.value = _state.value.copy(pairPromptDoor = door)
+    }
+
+    fun dismissPairPrompt(door: DoorItem) {
+        doorPairingStore.markDismissed(door.accessPointId)
+        _state.value = _state.value.copy(pairPromptDoor = null)
+    }
+
+    fun clearPairPrompt() {
+        _state.value = _state.value.copy(pairPromptDoor = null)
+    }
+
+    fun onDoorPaired(door: DoorItem) {
+        val app = getApplication<Application>()
+        val serial = PairedBeacon.serialForDoor(door) ?: return
+        val paired = PairedDoor(
+            doorId = door.accessPointId,
+            doorName = door.name,
+            readerSerial = serial,
+        )
+        doorPairingStore.add(paired)
+        BleUnlockService.setEnabled(app, true)
+        PairedScanManager.sync(app)
+        refreshPairingState(clearMessage = true)
+        if (!BlePermissions.hasAll(app)) {
+            _state.value = _state.value.copy(
+                ble = _state.value.ble.copy(
+                    message = "Nearby devices and location permissions are required for hands-free unlock.",
+                ),
+            )
+        }
+    }
+
+    fun removePairedDoor(paired: PairedDoor) {
+        val app = getApplication<Application>()
+        doorPairingStore.remove(paired.doorId)
+        DoorPresence.clear(app, paired.doorId)
+        PairedScanManager.sync(app)
+        if (!DoorPresence.hasPresentPaired(app)) {
+            BleUnlockService.stop(app)
+        }
+        val wasPrompted = _state.value.pairPromptDoor?.accessPointId == paired.doorId
+        refreshPairingState(
+            clearMessage = true,
+            clearPrompt = wasPrompted,
+        )
+    }
+
+    private fun refreshPairingState(
+        message: String? = null,
+        clearMessage: Boolean = false,
+        clearPrompt: Boolean = false,
+    ) {
+        val app = getApplication<Application>()
+        val paired = doorPairingStore.pairedDoors()
+        val present = DoorPresence.presentDoorIds(app)
+        val enabled = BleUnlockService.isEnabled(app)
+        _state.value = _state.value.copy(
+            pairPromptDoor = if (clearPrompt) null else _state.value.pairPromptDoor,
+            ble = _state.value.ble.copy(
+                enabled = enabled,
+                pairedDoors = paired,
+                presentDoorIds = present,
+                message = when {
+                    message != null -> message
+                    clearMessage -> null
+                    else -> _state.value.ble.message
+                },
+            ),
+        )
+    }
+
     fun navigateToTileSettings() {
         _state.value = _state.value.copy(screen = AppScreen.TileSettings)
     }
@@ -256,8 +345,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun logout() {
         viewModelScope.launch {
+            val app = getApplication<Application>()
+            PairedScanManager.stop(app)
+            BleUnlockService.stop(app)
+            BleUnlockService.setEnabled(app, false)
+            doorPairingStore.clear()
+            DoorPresence.reset(app)
             sessionStore.clear()
-            BleUnlockService.stop(getApplication())
             BleRuntime.reset()
             onStopNearbyScan()
             nearbyStore.clear()
@@ -275,7 +369,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.value = AppUiState(
                 screen = AppScreen.EmailInput,
                 favoriteDoorIds = _state.value.favoriteDoorIds,
-                ble = BleUiState(available = bleAvailable, enabled = false),
+                ble = BleUiState(
+                    available = bleAvailable,
+                    enabled = false,
+                ),
             )
         }
     }
@@ -305,7 +402,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun maybeStartNearbyScanner() {
         if (!nearbyVisible) return
-        if (!NearbyPermissions.has(getApplication())) return
+        val app = getApplication<Application>()
+        if (!NearbyPermissions.isActive(app)) {
+            nearbyScanner.stop()
+            seenBeaconAt.clear()
+            liveBeaconSeenAt.clear()
+            if (_state.value.liveNearbyDoorIds.isNotEmpty()) {
+                _state.value = _state.value.copy(liveNearbyDoorIds = emptySet())
+            }
+            return
+        }
         nearbyScanner.start { major, minor, rssi -> onBeaconSeen(major, minor, rssi) }
     }
 
@@ -401,16 +507,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------------
 
     fun setBleEnabled(enabled: Boolean) {
-        bleSettings.edit().putBoolean(BleUnlockService.KEY_ENABLED, enabled).apply()
-        _state.value = _state.value.copy(
-            ble = _state.value.ble.copy(
-                enabled = enabled,
-                message = if (enabled) null else "Hands-free unlock is off.",
-            ),
-        )
-        if (_state.value.session == null) return
+        val app = getApplication<Application>()
+        val paired = doorPairingStore.pairedDoors()
         if (!enabled) {
-            BleUnlockService.stop(getApplication())
+            PairedScanManager.stop(app)
+            BleUnlockService.stop(app)
+            BleUnlockService.setEnabled(app, false)
+            DoorPresence.reset(app)
             BleRuntime.update {
                 it.copy(
                     enabled = false,
@@ -420,34 +523,71 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     connectedAddress = null,
                 )
             }
-            return
-        }
-        if (!BlePermissions.hasPeripheral(getApplication())) {
             _state.value = _state.value.copy(
                 ble = _state.value.ble.copy(
-                    message = "Bluetooth advertise/connect permissions are required.",
+                    enabled = false,
+                    pairedDoors = paired,
+                    presentDoorIds = emptySet(),
+                    message = "Hands-free unlock is off.",
                 ),
             )
             return
         }
-        startBleService()
+        BleUnlockService.setEnabled(app, true)
+        val missingPermission = !BlePermissions.hasAll(app)
+        val present = DoorPresence.presentDoorIds(app)
+        _state.value = _state.value.copy(
+            ble = _state.value.ble.copy(
+                enabled = true,
+                pairedDoors = paired,
+                presentDoorIds = present,
+                message = when {
+                    !bleAvailable -> "This phone does not support Bluetooth LE."
+                    missingPermission ->
+                        "Nearby devices and location permissions are required for hands-free unlock."
+                    else -> null
+                },
+            ),
+        )
+        if (_state.value.session == null || missingPermission) {
+            if (missingPermission) PairedScanManager.stop(app)
+            return
+        }
+        PairedScanManager.sync(app)
+        if (DoorPresence.hasPresentPaired(app)) startBleService()
     }
 
     fun ensureBleService() {
         maybeStartNearbyScanner()
         val session = _state.value.session ?: return
-        if (!_state.value.ble.enabled) return
-        if (!BlePermissions.hasPeripheral(getApplication())) {
+        val app = getApplication<Application>()
+        if (!BleUnlockService.isEnabled(app)) return
+        if (!BlePermissions.hasAll(app)) {
+            PairedScanManager.stop(app)
+            BleUnlockService.stop(app)
+            DoorPresence.reset(app)
+            BleRuntime.update {
+                it.copy(
+                    enabled = false,
+                    starting = false,
+                    advertising = false,
+                    gattReady = false,
+                    connectedAddress = null,
+                )
+            }
             _state.value = _state.value.copy(
                 ble = _state.value.ble.copy(
-                    message = "Bluetooth advertise/connect permissions are required.",
+                    enabled = false,
+                    presentDoorIds = emptySet(),
+                    message = "Nearby devices and location permissions are required for hands-free unlock.",
                 ),
             )
             return
         }
-        startBleService()
+        PairedScanManager.sync(app)
+        if (DoorPresence.hasPresentPaired(app)) startBleService()
         if (_state.value.ble.fingerprint == null) {
-            val key = loadBleKey(getApplication(), session.userId) ?: return
+            val key = loadBleKey(app, session.userId) ?: return
             _state.value = _state.value.copy(
                 ble = _state.value.ble.copy(fingerprint = key.shortFingerprint),
             )
@@ -469,18 +609,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             false
         }
+        val paired = doorPairingStore.pairedDoors()
+        val hasPermissions = BlePermissions.hasAll(app)
+        val enabledEffective = BleUnlockService.isEnabled(app) && hasPermissions
         val updated = current.copy(
-            enabled = bleSettings.getBoolean(BleUnlockService.KEY_ENABLED, false),
-            running = runtime.enabled,
-            starting = runtime.starting,
-            advertising = runtime.advertising,
-            gattReady = runtime.gattReady,
-            connectedReader = runtime.connectedAddress,
+            enabled = enabledEffective,
+            pairedDoors = paired,
+            presentDoorIds = if (hasPermissions) DoorPresence.presentDoorIds(app) else emptySet(),
+            running = runtime.enabled && hasPermissions,
+            starting = runtime.starting && hasPermissions,
+            advertising = runtime.advertising && hasPermissions,
+            gattReady = runtime.gattReady && hasPermissions,
+            connectedReader = if (hasPermissions) runtime.connectedAddress else null,
             lastEvent = lastEvent,
             unlockCount = unlockCount,
             fingerprint = key?.shortFingerprint ?: current.fingerprint,
             registered = registered,
-            message = runtime.lastError ?: current.message,
+            message = when {
+                BleUnlockService.isEnabled(app) && !hasPermissions ->
+                    "Nearby devices and location permissions are required for hands-free unlock."
+                else -> runtime.lastError ?: current.message
+            },
         )
         if (updated != current) {
             _state.value = _state.value.copy(ble = updated)
@@ -507,43 +656,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // The running service still holds the old key; restart it so it loads
         // and registers the new key before advertising.
         BleUnlockService.stop(app)
-        if (_state.value.ble.enabled && BlePermissions.hasPeripheral(app)) {
+        if (BleUnlockService.isEnabled(app) &&
+            BlePermissions.hasPeripheral(app) &&
+            DoorPresence.hasPresentPaired(app)
+        ) {
             startBleService()
+        } else if (BleUnlockService.isEnabled(app) && BlePermissions.hasAll(app)) {
+            PairedScanManager.sync(app)
         }
     }
 
     fun onBlePermissionsDenied() {
-        bleSettings.edit().putBoolean(BleUnlockService.KEY_ENABLED, false).apply()
+        val app = getApplication<Application>()
+        PairedScanManager.stop(app)
+        BleUnlockService.stop(app)
+        BleUnlockService.setEnabled(app, false)
+        DoorPresence.reset(app)
         _state.value = _state.value.copy(
             ble = _state.value.ble.copy(
                 enabled = false,
-                message = "Bluetooth advertise/connect permissions are required.",
+                presentDoorIds = emptySet(),
+                message = "Nearby devices and location permissions are required for hands-free unlock.",
             ),
         )
     }
 
     private fun setupBle(session: SessionData) {
         val app = getApplication<Application>()
-        val enabled = bleSettings.getBoolean(BleUnlockService.KEY_ENABLED, false)
-        val hasPermissions = BlePermissions.hasPeripheral(app)
+        val enabled = BleUnlockService.isEnabled(app)
+        val paired = doorPairingStore.pairedDoors()
+        val hasPermissions = BlePermissions.hasAll(app)
         val key = loadBleKey(app, session.userId) ?: return
         _state.value = _state.value.copy(
             ble = _state.value.ble.copy(
                 available = bleAvailable,
-                enabled = enabled,
+                enabled = enabled && hasPermissions,
+                pairedDoors = paired,
+                presentDoorIds = DoorPresence.presentDoorIds(app),
                 fingerprint = key.shortFingerprint,
                 registered = BleKeyStore.isRegistered(app, session.userId, key),
                 lastEvent = BleDiagnostics.lastEvent(app),
                 unlockCount = BleDiagnostics.unlockCount(app),
                 message = when {
                     !bleAvailable -> "This phone does not support Bluetooth LE."
-                    enabled && !hasPermissions -> "Bluetooth advertise/connect permissions are required."
+                    enabled && !hasPermissions ->
+                        "Nearby devices and location permissions are required for hands-free unlock."
                     else -> null
                 },
             ),
         )
         if (enabled && hasPermissions) {
-            startBleService()
+            PairedScanManager.sync(app)
+            if (DoorPresence.hasPresentPaired(app)) startBleService()
+        } else {
+            PairedScanManager.stop(app)
+            if (enabled && !hasPermissions) BleUnlockService.stop(app)
         }
     }
 

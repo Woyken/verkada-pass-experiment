@@ -15,6 +15,8 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.NearMeDisabled
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.SensorsOff
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.outlined.StarBorder
@@ -32,6 +34,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
 import com.woyken.verkadapass.AppUiState
 import com.woyken.verkadapass.BleUiState
+import com.woyken.verkadapass.ble.PairedDoor
 import com.woyken.verkadapass.data.DoorItem
 import com.woyken.verkadapass.data.buildBuildingSections
 import kotlinx.coroutines.delay
@@ -55,11 +58,17 @@ fun DoorListScreen(
     onResetBleKey: () -> Unit = {},
     onStartNearby: () -> Unit = {},
     onStopNearby: () -> Unit = {},
-    nearbyPermissionGranted: Boolean = false,
+    nearbyActive: Boolean = false,
     onEnableNearby: () -> Unit = {},
+    onDisableNearby: () -> Unit = {},
+    onEnableHandsFree: () -> Unit = {},
+    onRemovePairedDoor: (PairedDoor) -> Unit = {},
+    onPairDoor: (DoorItem) -> Unit = {},
+    onDismissPairPrompt: (DoorItem) -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showBleSheet by remember { mutableStateOf(false) }
+    var showHandsFreeIntro by remember { mutableStateOf(false) }
     val bleSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -104,14 +113,18 @@ fun DoorListScreen(
             TopAppBar(
                 title = { Text("Doors") },
                 actions = {
-                    if (!nearbyPermissionGranted) {
+                    if (!nearbyActive) {
                         NearbyStatusButton(onClick = onEnableNearby)
                     }
-                    BleStatusButton(
+                    HandsFreeStatusButton(
                         ble = state.ble,
                         onClick = {
-                            onRefreshBle()
-                            showBleSheet = true
+                            if (state.ble.enabled) {
+                                onRefreshBle()
+                                showBleSheet = true
+                            } else {
+                                showHandsFreeIntro = true
+                            }
                         },
                     )
                     IconButton(onClick = onRefresh) {
@@ -228,26 +241,53 @@ fun DoorListScreen(
                 ble = state.ble,
                 hasSession = state.session != null,
                 onToggle = onToggleBle,
+                onRemovePairedDoor = onRemovePairedDoor,
                 onRetry = onRetryBle,
                 onReset = onResetBleKey,
-                nearbyPermissionGranted = nearbyPermissionGranted,
+                nearbyActive = nearbyActive,
                 onEnableNearby = onEnableNearby,
+                onDisableNearby = onDisableNearby,
             )
         }
     }
+
+    if (showHandsFreeIntro) {
+        HandsFreeIntroDialog(
+            onTurnOn = {
+                showHandsFreeIntro = false
+                onEnableHandsFree()
+            },
+            onDismiss = { showHandsFreeIntro = false },
+        )
+    }
+
+    state.pairPromptDoor?.let { door ->
+        AutoPairDialog(
+            doorName = door.name,
+            onPair = { onPairDoor(door) },
+            onDismiss = { onDismissPairPrompt(door) },
+        )
+    }
 }
+
+private fun bleIsActive(ble: BleUiState): Boolean =
+    ble.available && ble.enabled && ble.running && ble.advertising && ble.gattReady && ble.registered
+
+private fun bleIsConnected(ble: BleUiState): Boolean =
+    ble.available && ble.enabled && ble.registered && ble.connectedReader != null
 
 private fun bleStatusText(ble: BleUiState): String = when {
     !ble.available -> "This phone does not support Bluetooth LE"
-    !ble.enabled -> "Off - hands-free unlock is disabled"
+    !ble.enabled -> "Off - tap the sensor icon to set up"
     ble.message != null -> ble.message
-    ble.starting -> "Starting Bluetooth service..."
-    ble.enabled && !ble.running -> "Hands-free service is stopped"
+    ble.pairedDoors.isEmpty() -> "On - tap Unlock on a door to pair it"
+    ble.starting -> "Starting Bluetooth..."
+    ble.enabled && !ble.running -> "Waiting for paired reader"
     !ble.gattReady -> "Preparing GATT server..."
-    ble.connectedReader != null -> "Reader connected: ${ble.connectedReader}"
-    ble.advertising && !ble.registered -> "Advertising - key registration pending"
-    ble.advertising -> "Advertising - hold your phone near the reader"
-    else -> "Waiting for Bluetooth..."
+    ble.connectedReader != null -> "Active - reader connected: ${ble.connectedReader}"
+    ble.advertising && !ble.registered -> "Active - key registration pending"
+    ble.advertising -> "Active - ready near paired reader"
+    else -> "Waiting for paired reader"
 }
 
 private fun bleServiceLabel(ble: BleUiState): String = when {
@@ -259,34 +299,31 @@ private fun bleServiceLabel(ble: BleUiState): String = when {
 }
 
 @Composable
-private fun BleStatusButton(
+private fun HandsFreeStatusButton(
     ble: BleUiState,
     onClick: () -> Unit,
 ) {
-    val active = ble.available && ble.enabled && ble.running &&
-        ble.advertising && ble.gattReady && ble.registered
-    val connected = ble.available && ble.enabled && ble.registered && ble.connectedReader != null
-    val warning = ble.available && ble.enabled && !active && !connected
+    val active = bleIsActive(ble)
+    val connected = bleIsConnected(ble)
     val off = !ble.available || !ble.enabled
+    val warning = !off && !active && !connected
     val iconTint = when {
         off -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+        active || connected -> MaterialTheme.colorScheme.primary
         warning -> MaterialTheme.colorScheme.tertiary
-        else -> MaterialTheme.colorScheme.primary
-    }
-    val dotColor = when {
-        connected || active -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     IconButton(onClick = onClick) {
         BadgedBox(
             badge = {
-                if (!off) {
-                    Badge(containerColor = dotColor)
+                when {
+                    active || connected -> Badge(containerColor = MaterialTheme.colorScheme.primary)
+                    warning -> Badge(containerColor = MaterialTheme.colorScheme.tertiary)
                 }
             },
         ) {
             Icon(
-                imageVector = if (off) Icons.Default.BluetoothDisabled else Icons.Default.Bluetooth,
+                imageVector = if (off) Icons.Default.SensorsOff else Icons.Default.Sensors,
                 contentDescription = "Hands-free unlock: ${bleStatusText(ble)}",
                 tint = iconTint,
             )
@@ -299,7 +336,7 @@ private fun NearbyStatusButton(onClick: () -> Unit) {
     IconButton(onClick = onClick) {
         Icon(
             imageVector = Icons.Default.NearMeDisabled,
-            contentDescription = "Nearby doors off - tap to enable",
+            contentDescription = "Nearby doors off - tap to turn on",
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
         )
     }
@@ -310,10 +347,12 @@ private fun BleStatusSheet(
     ble: BleUiState,
     hasSession: Boolean,
     onToggle: (Boolean) -> Unit,
+    onRemovePairedDoor: (PairedDoor) -> Unit,
     onRetry: () -> Unit,
     onReset: () -> Unit,
-    nearbyPermissionGranted: Boolean,
+    nearbyActive: Boolean,
     onEnableNearby: () -> Unit,
+    onDisableNearby: () -> Unit,
 ) {
     var confirmReset by remember { mutableStateOf(false) }
     val status = bleStatusText(ble)
@@ -333,7 +372,7 @@ private fun BleStatusSheet(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-                imageVector = if (ble.enabled) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
+                imageVector = if (ble.enabled) Icons.Default.Sensors else Icons.Default.SensorsOff,
                 contentDescription = null,
                 tint = if (ble.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(28.dp),
@@ -359,10 +398,44 @@ private fun BleStatusSheet(
         }
 
         Text(
-            text = "Hold the phone about 2 cm from the reader; it unlocks automatically.",
+            text = "Pair doors to unlock hands-free. Android scans only for your paired door beacons; advertising turns on while a paired reader is nearby and stops when you leave.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        if (ble.pairedDoors.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Paired doors", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "Hold the phone about 2 cm from a paired reader to unlock.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ble.pairedDoors.forEach { paired ->
+                    val present = paired.doorId in ble.presentDoorIds
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(paired.doorName, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = if (present) "Nearby - hands-free armed" else "Waiting for reader",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (present) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                        TextButton(onClick = { onRemovePairedDoor(paired) }) {
+                            Text("Remove")
+                        }
+                    }
+                }
+            }
+        }
 
         HorizontalDivider()
 
@@ -391,7 +464,7 @@ private fun BleStatusSheet(
             Column(modifier = Modifier.weight(1f)) {
                 Text("Nearby doors", style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    text = if (nearbyPermissionGranted) {
+                    text = if (nearbyActive) {
                         "On - close doors get a nearby icon and visited places sort to the top."
                     } else {
                         "Off - allow Bluetooth scanning and location to mark close doors and sort visited places."
@@ -400,12 +473,13 @@ private fun BleStatusSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (!nearbyPermissionGranted) {
-                Spacer(Modifier.width(8.dp))
-                TextButton(onClick = onEnableNearby) {
-                    Text("Enable nearby")
-                }
-            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = nearbyActive,
+                onCheckedChange = { enabled ->
+                    if (enabled) onEnableNearby() else onDisableNearby()
+                },
+            )
         }
 
         ble.lastEvent?.let { event ->

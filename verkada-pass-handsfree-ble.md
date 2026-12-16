@@ -110,14 +110,90 @@ Hands-free is **off by default**: a one-time preference migration resets
 older build that had it enabled does not keep advertising after the update).
 After that, the user's choice is respected across launches.
 
+## CDM presence experiment (negative result, 2026-12-16)
+
+We tried using Android's **CompanionDeviceManager (CDM)** presence callbacks to
+arm FD3A only while a paired door reader was nearby, instead of running an
+always-on advertising service:
+
+- User confirmed CDM pairing for A/B doors; Android created associations with
+  the reader iBeacon MAC addresses and bound `DoorCompanionService` on
+  `appeared` / `disappeared`.
+- The callback worked while the paired address was current: `appeared` made the
+  app start `BleUnlockService` (FD3A advertising + GATT), and `disappeared`
+  stopped it.
+- **But CDM presence is based on scanning for one fixed Bluetooth address.**
+  Verkada DML reader iBeacons rotate/change their advertised address. Evidence
+  from consecutive days, same reader serials (major/minor):
+  - `DMLX-PHHJ-EX9L` (A door): paired under `05:2C:C3:9E:43:20` on Dec 15,
+    then `37:BE:A0:3C:7D:A7` on Dec 16.
+  - `DMLD-HT99-NT7H` (B door): paired under `09:50:D1:49:43:9F` on Dec 15,
+    then `18:E9:57:9D:E1:86` on Dec 16.
+- After the address changed, Android kept scanning for the old MAC, so
+  `appeared` never fired again and the phone never started advertising FD3A.
+  Moving out of range and back did not help with the stale address.
+- Android's documented workaround for rotating BLE addresses is a Resolvable
+  Private Address (RPA) plus bonding so the OS can resolve the address. These
+  reader iBeacons are non-bondable / not using a bonded RPA, so CDM cannot be
+  made reliable here.
+
+**Conclusion: CDM presence is not viable for Verkada reader-triggered
+hands-free unlock.** The CDM pairing code was an experiment only and should not
+be relied on for presence detection. Secondary issue found during the same
+test: in-memory presence state is lost on force-stop; after reopening while the
+reader is already present, Android does not replay `appeared`.
+
+### Implemented replacement: system PendingIntent scan + JobScheduler (2026-12-16)
+
+CDM was removed and replaced with:
+
+- **Local pairing only** — `PairedDoor` stores door ID/name/reader serial. The
+  "Pair this door" action no longer creates a CDM association or shows an
+  Android pairing dialog.
+- **System-held filtered scan** — `PairedScanManager` registers
+  `BluetoothLeScanner.startScan(filters, settings, PendingIntent)` with one
+  filter per paired door, matching Verkada iBeacon UUID + major/minor (never
+  MAC). `PairedBeaconReceiver` receives results when the app process is dead.
+- **Short-lived background job** — `PairedHandsFreeJobService` (JobScheduler)
+  starts the FD3A peripheral/GATT advertiser, refreshes paired-reader presence
+  from incoming scan results, and stops after ~30 s with no paired beacon. No
+  foreground-service launch is attempted from the background.
+- **Presence persistence** — `DoorPresence` stores per-door `last_seen` wall
+  timestamps in SharedPreferences (`verkada_paired_presence`) with a 30 s TTL,
+  fixing the in-memory presence loss after force-stop/reopen.
+
+Live validation on the Pixel 9 Pro (Android 17, build 1.0.120):
+
+- PendingIntent scan registered with 2 filters (`passive=true`, QPR2 passive
+  scan via reflection).
+- Real A-door beacon was delivered to `PairedBeaconReceiver`:
+  `Paired reader beacon seen: A door (rssi=-96)` followed by refreshes.
+- `PairedHandsFreeJobService` ran, started the BLE peripheral, advertised FD3A
+  and served GATT while the beacon was present.
+- After 30 s without a beacon refresh, the job stopped the BLE peripheral and
+  exited; the PendingIntent scan remains registered for the next visit.
+- Requires `BLUETOOTH_SCAN` + location permission on current Android (iBeacon
+  adverts are filtered if `neverForLocation` is set, so location cannot be
+  removed while scanning iBeacons).
+- The PendingIntent scan does not survive force-stop or reboot; `MainViewModel`
+  re-registers it (`PairedScanManager.sync`) on app setup/resume. The JobScheduler
+  registration is kept in sync whenever pairing/enable state changes.
+
+Remaining alternative (not used): always-on FD3A advertising foreground service;
+reliable and needs only `BLUETOOTH_ADVERTISE` + `BLUETOOTH_CONNECT`, but keeps a
+persistent service/notification and was explicitly rejected in favor of waking
+only near paired readers.
+
 ## Android requirements
 
-- `BLUETOOTH_ADVERTISE` + `BLUETOOTH_CONNECT` runtime permissions (Android 12+),
-  legacy `BLUETOOTH`/`BLUETOOTH_ADMIN` below 12.
-- `FOREGROUND_SERVICE_CONNECTED_DEVICE` and `foregroundServiceType="connectedDevice"`.
-- `POST_NOTIFICATIONS` for the ongoing notification on Android 13+.
-- Start the service from the visible app; `START_STICKY` keeps it alive after
-  that. A force-stop or app hibernation removes it until the app is opened.
+- `BLUETOOTH_ADVERTISE` + `BLUETOOTH_CONNECT` (FD3A advertising + GATT server).
+- `BLUETOOTH_SCAN` + `ACCESS_FINE_LOCATION` + `ACCESS_COARSE_LOCATION` for the
+  system-held paired-beacon PendingIntent scan.
+- `FOREGROUND_SERVICE` remains for the existing widget/QSTile unlock services;
+  paired hands-free itself runs via a short-lived JobScheduler job, not a
+  foreground service.
+- CDM permissions/service and `REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE` were
+  removed.
 
 ## Coexistence with the official app
 

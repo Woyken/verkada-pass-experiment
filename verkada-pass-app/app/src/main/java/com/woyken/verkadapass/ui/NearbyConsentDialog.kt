@@ -32,7 +32,7 @@ fun NearbyConsentDialog(
                 tint = MaterialTheme.colorScheme.primary,
             )
         },
-        title = { Text("Enable nearby doors?") },
+        title = { Text("Turn on Nearby doors?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
@@ -100,19 +100,19 @@ fun NearbyConsentDialog(
                     }
                 }
                 Text(
-                    text = "Android requires location permission for Bluetooth beacon scanning. The app only scans while the Doors screen is open, and does not read or send your location.",
+                    text = "Next, Android will ask for Nearby devices and location permission for Bluetooth beacon scanning. The app only scans while the Doors screen is open, and does not read or send your location.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = "If you decline, nearby stays off and you won't be asked again. You can enable it later by tapping the disabled nearby icon in the top bar.",
+                    text = "Nearby is off by default. You can turn it off again or back on from the nearby icon or the hands-free sheet.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },
         confirmButton = {
-            Button(onClick = onAllow) { Text("Allow nearby") }
+            Button(onClick = onAllow) { Text("Turn on") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Not now") }

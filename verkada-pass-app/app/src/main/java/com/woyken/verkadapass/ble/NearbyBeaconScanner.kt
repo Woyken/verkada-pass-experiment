@@ -7,6 +7,8 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.util.Log
+import com.woyken.verkadapass.data.BleDiagnostics
 import com.woyken.verkadapass.data.NearbyBeacon
 
 /**
@@ -27,7 +29,7 @@ class NearbyBeaconScanner(context: Context) {
 
     fun start(onBeacon: (major: Int, minor: Int, rssi: Int) -> Unit): Boolean {
         if (callback != null) return true
-        if (!NearbyPermissions.has(appContext)) return false
+        if (!NearbyPermissions.isActive(appContext)) return false
         return try {
             val adapter = bluetoothManager.adapter ?: return false
             if (!adapter.isEnabled) return false
@@ -39,10 +41,12 @@ class NearbyBeaconScanner(context: Context) {
                     NearbyBeacon.MANUFACTURER_PREFIX,
                 )
                 .build()
-            val settings = ScanSettings.Builder()
+            val settingsBuilder = ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                 .setReportDelay(0)
-                .build()
+            val passive = applyPassiveScanIfSupported(settingsBuilder)
+            Log.d(BleDiagnostics.TAG, "Nearby iBeacon scan type: ${if (passive) "PASSIVE (QPR2)" else "ACTIVE"}")
+            val settings = settingsBuilder.build()
 
             val scanCallback = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -59,6 +63,25 @@ class NearbyBeaconScanner(context: Context) {
             callback = scanCallback
             true
         } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    /**
+     * Android 16 QPR2 (API 36.1) added ScanSettings.Builder.setScanType() and
+     * SCAN_TYPE_PASSIVE. Call them reflectively so the app still builds on the
+     * existing compileSdk 35 toolchain; older platforms silently stay active.
+     */
+    private fun applyPassiveScanIfSupported(builder: ScanSettings.Builder): Boolean {
+        return try {
+            val setScanType = ScanSettings.Builder::class.java.getMethod(
+                "setScanType",
+                Integer.TYPE,
+            )
+            val passive = ScanSettings::class.java.getField("SCAN_TYPE_PASSIVE").getInt(null)
+            setScanType.invoke(builder, passive)
+            true
+        } catch (_: Throwable) {
             false
         }
     }
