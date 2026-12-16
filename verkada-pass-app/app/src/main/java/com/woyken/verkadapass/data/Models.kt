@@ -23,6 +23,13 @@ data class DoorItem(
     val accessPointId: String,
     val name: String,
     val location: String = "",
+    val readerSerials: List<String> = emptyList(),
+    val floorId: String = "",
+    val accessControllerId: String = "",
+    val buildingId: String = "",
+    val buildingName: String = "",
+    val floorName: String = "",
+    val floorSortOrder: Int = 0,
 )
 
 @Serializable
@@ -30,4 +37,9 @@ data class UnlockResult(
     val success: Boolean,
     val duration: Double? = null,
     val error: String? = null,
+)
+
+data class RegisteredAuthKey(
+    val fingerprint: String,
+    val keyType: String,
 )

@@ -73,13 +73,25 @@ Route parameter:
 
 - `accessPointId`
 
-Request body:
+Request body (one field; the value is the unlock method):
 
 ```json
 {
-  "unlockMethod": "mobile"
+  "unlockMethod": "nearby"
 }
 ```
+
+- `"nearby"` — the nearby/button path. Allowed when the org has
+  `ble-unlock-enabled=true`. The request contains no beacon/proximity data; a
+  live test at the tested org accepted it from outside BLE range (manual
+  observation).
+- `"mobile"` — remote/mobile path. Requires `api-unlock-enabled=true`; this was
+  `false` at the tested org, which produced
+  `403 {"id":"4968","message":"No permission to unlock."}`.
+
+Both values are traced from the Pass app's unlock dispatch
+(`C10881u1` case 4, `RemoteUnlockRequest` string), and `UnlockMethod.MOBILE`
+(`@SerialName("mobile")`) is the library default.
 
 Response body:
 
@@ -166,22 +178,18 @@ Intercom endpoints also exist in the app, but they were not the main target for 
 
 ## Confidence note
 
-The endpoint, verb, route parameter, and request/response model shape came from the APK analysis.
+The endpoint, verb, route parameter, and request/response model shape came from
+the APK analysis.
 
-The strongest APK-backed unlock-method evidence currently found is:
+Unlock-method values:
 
-- `com\verkada\android\library\access\network\requests\UnlockMethod.java`
-  - `@SerialName("mobile")`
-  - `UnlockMethod.MOBILE`
-- `com\verkada\android\library\access\network\requests\UnlockDoorRequest.java`
-  - default `unlockMethod = UnlockMethod.MOBILE`
-
-That means the APK itself clearly contains a mobile unlock method serialized as **`"mobile"`**.
-
-There is still one nuance:
-
-- the Pass app's specific `RemoteUnlockRequest` model is a raw string wrapper, and the exact string literal assignment was not recovered from the Pass remote-unlock call site itself
-- however, the APK evidence is now stronger for **`"mobile"`** than the earlier external-only guess of `"web"`
+- `"nearby"` and `"mobile"` are both traced from the Pass unlock dispatch;
+  they differ only in the string passed to `RemoteUnlockRequest`.
+- `UnlockMethod.MOBILE` / `@SerialName("mobile")` is the library default.
+- The request model carries only `unlockMethod`; no beacon, RSSI, or location
+  fields exist. A manual live test at the tested org showed `"nearby"` accepted
+  from outside BLE range while `"mobile"` returned 403 because
+  `api-unlock-enabled=false`.
 
 Everything else needed for the remote unlock path is grounded in the APK:
 

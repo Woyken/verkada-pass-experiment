@@ -1,8 +1,8 @@
 # Verkada Pass BLE Protocol — Deep Dive (from decompiled APK v3.5.6)
 
 This document is a precise, source-level technical reference for both BLE unlock flows
-extracted from the decompiled `com.verkada.VerkadaPass` APK. Every claim here is traceable
-to a specific decompiled file and method.
+extracted from the decompiled `com.verkada.VerkadaPass` APK. Claims are source-cited
+unless explicitly marked as inference or live observation.
 
 ---
 
@@ -288,18 +288,22 @@ STATE_REQUESTING_MTU (C6484g, case 1)
 
 **Source:** `np/C6484g.java` case 0 of `mo10755f()` (lines 152-179)
 
-```java
+/**
+ * Primary path (later trace): raw scan-record bytes [9:23] decoded as UTF-8.
+ * The manufacturer-data concatenation below is the older/fallback path.
+ */
 ScanRecord scanRecord = scanResult.getScanRecord();
-SparseArray<byte[]> mfgData = scanRecord.getManufacturerSpecificData();
+byte[] raw = scanRecord.getBytes();
+String serial = new String(Arrays.copyOfRange(raw, 9, 23), UTF_8);
 
-// Concatenate manufacturer ID (2 bytes, little-endian) + payload
+// Fallback: concatenate manufacturer ID (2 bytes, little-endian) + payload
+SparseArray<byte[]> mfgData = scanRecord.getManufacturerSpecificData();
 byte[] combined = null;
 for each (key, value) in mfgData:
-    byte b0 = (byte)(key & 0xFF);         // low byte of manufacturer ID
-    byte b1 = (byte)((key >> 8) & 0xFF);  // high byte of manufacturer ID
+    byte b0 = (byte)(key & 0xFF);
+    byte b1 = (byte)((key >> 8) & 0xFF);
     combined = concat([b0, b1], value);
-
-String serial = new String(combined, StandardCharsets.UTF_8);
+String serialFallback = new String(combined, StandardCharsets.UTF_8);
 ```
 
 Then:
@@ -395,7 +399,7 @@ Keys stored in **EncryptedSharedPreferences**:
 **Source:** `zp/i.java` method `a()` (lines 46-80)
 
 ```java
-public byte[] a(byte[] txKey, byte[] rxKey, byte[] serverPublicKey,
+public byte[] a(byte[] rxKey, byte[] txKey, byte[] serverPublicKey,
                String featureName, String userId, byte[] readerSerialBytes) {
 
     // 1. Load phone keypair
@@ -404,23 +408,25 @@ public byte[] a(byte[] txKey, byte[] rxKey, byte[] serverPublicKey,
     byte[] phonePrivKey = keypair.Q;      // 32 bytes
 
     // 2. Derive session keys via X25519 key exchange
-    //    phone is "client", reader is "server"
+    //    libsodium signature is (rx, tx, clientPk, clientSk, serverPk).
+    //    The decompiler's parameter names are reversed; the second output
+    //    (tx, digest[32..64]) is the one used for the HMAC.
     int result = sodium.crypto_kx_client_session_keys(
-        txKey,          // output: client→server session key (32 bytes) — NOT USED
-        rxKey,          // output: server→client session key (32 bytes) — USED for auth
-        phonePubKey,    // client public key
-        phonePrivKey,   // client secret key
-        serverPublicKey // server (reader) public key
+        rxKey,           // output: digest[0..32]
+        txKey,           // output: digest[32..64] — used for auth
+        phonePubKey,     // client public key
+        phonePrivKey,    // client secret key
+        serverPublicKey  // server (reader) public key
     );
     if (result != 0) throw "failed to compute session keys";
 
-    // 3. Compute HMAC-SHA512/256 auth tag over reader serial
+    // 3. Compute HMAC-SHA512/256 auth tag over the raw reader serial
     byte[] authTag = new byte[32];
     int result2 = sodium.crypto_auth(
         authTag,              // output: 32-byte tag
-        readerSerialBytes,    // message: reader serial as UTF-8 bytes
+        readerSerialBytes,    // message: raw serial bytes
         readerSerialBytes.length,
-        rxKey                 // key: rx session key (server→client)
+        txKey                 // HMAC key = digest[32..64]
     );
     if (result2 != 0) throw "failed to compute auth tag";
 
@@ -429,18 +435,21 @@ public byte[] a(byte[] txKey, byte[] rxKey, byte[] serverPublicKey,
 ```
 
 **Algorithm breakdown:**
-1. `crypto_kx_client_session_keys` = X25519 Diffie-Hellman → BLAKE2b-based KDF → two 32-byte session keys
-2. `crypto_auth` = HMAC-SHA512/256 (libsodium's `crypto_auth` uses HMAC-SHA-512-256 by default)
-3. The **rx key** (server→client direction) is used as the HMAC key
-4. The **message** being authenticated is the reader's serial number as UTF-8 bytes
-5. The tx key is computed but not used in the payload
+1. `crypto_kx_client_session_keys` = BLAKE2b-512 over
+   `X25519(phonePriv, readerPub) || phonePub || readerPub`, split into
+   `rx = digest[0..32]`, `tx = digest[32..64]`.
+2. `crypto_auth` = HMAC-SHA512-256 (HMAC-SHA512 truncated to 32 bytes).
+3. The **tx key** (digest[32..64]) is the HMAC key; the decompiled variable
+   names are reversed relative to libsodium.
+4. The **message** is the raw reader serial bytes.
+5. The phone public key is not inside the HMAC; it is returned beside the tag.
 
 ### Complete Crypto Flow Summary
 
 ```
 phone_keypair = crypto_kx_keypair()                    → (phonePubKey[32], phonePrivKey[32])
-(tx[32], rx[32]) = crypto_kx_client_session_keys(phonePubKey, phonePrivKey, readerPubKey)
-authTag[32] = crypto_auth(readerSerial.UTF8, rx)       → HMAC-SHA512/256(serial, rxKey)
+(rx[32], tx[32]) = crypto_kx_client_session_keys(phonePubKey, phonePrivKey, readerPubKey)
+authTag[32] = crypto_auth(readerSerialRawBytes, tx)     → HMAC-SHA512/256(serial, tx)
 uuidBytes[16] = userId.toBigEndianBytes()
 
 payload = phonePubKey[32] || authTag[32] || uuidBytes[16]  → 80 bytes total
@@ -464,13 +473,13 @@ POST https://vcerberus.command.verkada.com/{organizationId}/keys
 **Source:** `zp/h.java` case 0 (lines 78-157)
 
 1. Load phone public key: `crypto.b("BLE_UNLOCK_ENCRYPTION_KEYS", userId).P`
-2. Compute fingerprint:
+2. Compute fingerprint (wire format uses lowercase hex):
    ```java
-   String pubKeyBase64 = Base64.encodeToString(phonePublicKey, Base64.NO_WRAP);
-   byte[] digest = SHA256(pubKeyBase64.getBytes(UTF_8));
-   String fingerprint = Base64.encodeToString(digest, Base64.NO_WRAP);
+   String pubKeyHex = du.m.E0(phonePublicKey, "", new wp.p(24), 30); // %02x
+   byte[] digest = SHA256(pubKeyHex.getBytes(UTF_8));
+   String fingerprint = du.m.E0(digest, "", new wp.p(24), 30);       // hex
    ```
-   (The `du.m.E0()` + `wp.p(24)` pattern is Base64 encoding with flag 24 = NO_WRAP|URL_SAFE potentially)
+   `wp.p(24)` is `String.format("%02x", byte)`, i.e. lowercase hex.
 3. `GET /{organizationId}/keys` → `PublicKeysResponse { keys: List<AccessOrgAuthKey> }`
 4. Search for existing key matching `fingerprint` AND `keyType == "BLE_UNLOCK_PUBLIC_KEY_ED25519"`
 5. If found: key already registered, done
@@ -482,7 +491,7 @@ POST https://vcerberus.command.verkada.com/{organizationId}/keys
 
 ```json
 {
-  "publicKey": "<Base64-encoded 32-byte phone public key>",
+  "publicKey": "<lowercase hex 32-byte phone public key>",
   "platform": "ANDROID",
   "version": "<Build.VERSION.RELEASE>",
   "make": "<Build.MANUFACTURER>",
@@ -492,6 +501,10 @@ POST https://vcerberus.command.verkada.com/{organizationId}/keys
 }
 ```
 
+Local storage in EncryptedSharedPreferences is Base64, but the wire format is
+hex; the final app uses the same hex wire format and verifies it with the live
+reader.
+
 **Note:** The key type constant is `"BLE_UNLOCK_PUBLIC_KEY_ED25519"` despite the key actually being Curve25519 (X25519). This is likely a naming convention in Verkada's backend that refers to the Ed25519/Curve25519 key family.
 
 ### Response
@@ -500,7 +513,7 @@ POST https://vcerberus.command.verkada.com/{organizationId}/keys
 {
   "keys": [
     {
-      "fingerprint": "<SHA256 of Base64 public key>",
+      "fingerprint": "<hex SHA256 of lowercase hex public key>",
       "keyType": "BLE_UNLOCK_PUBLIC_KEY_ED25519",
       ...
     }
@@ -619,7 +632,9 @@ Response:
   {"duration": 5.0}
 ```
 
-**Server validates only `ble-unlock-enabled=true` for `"nearby"`. No proximity proof in request.**
+**The request contains no proximity proof. In the tested org, `"nearby"` was
+accepted with `ble-unlock-enabled=true`; server-side validation beyond that is
+not proven from the APK.**
 
 ---
 
@@ -695,16 +710,17 @@ stateDiagram-v2
 3. Start foreground service advertising `FD3A` + `A4DD`
 4. Host GATT server with chars `2000` (READ) and `1001` (WRITE_NO_RESPONSE)
 5. On write to `1001`: parse `[pubkey32][serial]`, compute auth via:
-   - `crypto_kx_client_session_keys(tx, rx, phonePub, phonePriv, readerPub)`
-   - `crypto_auth(authTag, serialBytes, serialLen, rx)`
+   - `crypto_kx_client_session_keys(rx, tx, phonePub, phonePriv, readerPub)`
+   - `crypto_auth(authTag, serialBytes, serialLen, tx)`
    - Store `phonePub || authTag || uuidBytes` (80 bytes)
 6. On read from `2000`: return stored 80-byte payload (or 1-byte error code)
 
 ### For button-tap (HTTP) unlock:
 1. Valid session (token, orgId, userId)
 2. `POST /access/v2/user/virtual_device/{accessPointId}/unlock` with `{"unlockMethod":"nearby"}`
-3. Server checks `ble-unlock-enabled=true` — no proximity validation
-4. **No BLE required at all** — works from anywhere
+3. The request carries no proximity data; in the tested org it was accepted with
+   `ble-unlock-enabled=true` (manual live observation)
+4. **No BLE required** — the tested request succeeded from outside BLE range
 
 ### Dependencies:
 - **libsodium** (lazysodium-android or similar): `crypto_kx_keypair`, `crypto_kx_client_session_keys`, `crypto_auth`

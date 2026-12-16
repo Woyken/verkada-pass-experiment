@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ replacement for fullBackupContent. Keep the BLE private key out of
+  both cloud backup and direct device-to-device transfer so the credential
+  cannot be cloned onto a second phone.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude
+            domain="sharedpref"
+            path="verkada_ble_keys.xml" />
+        <exclude
+            domain="sharedpref"
+            path="verkada_nfc_keys.xml" />
+        <exclude
+            domain="sharedpref"
+            path="verkada_session_cache.xml" />
+        <exclude
+            domain="file"
+            path="datastore/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude
+            domain="sharedpref"
+            path="verkada_ble_keys.xml" />
+        <exclude
+            domain="sharedpref"
+            path="verkada_nfc_keys.xml" />
+        <exclude
+            domain="sharedpref"
+            path="verkada_session_cache.xml" />
+        <exclude
+            domain="file"
+            path="datastore/" />
+    </device-transfer>
+</data-extraction-rules>

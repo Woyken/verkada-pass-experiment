@@ -17,6 +17,21 @@ class SessionStore(private val context: Context) {
     companion object {
         private const val WIDGET_PREFS_NAME = "verkada_session_cache"
         private const val WIDGET_SESSION_KEY = "session_json"
+
+        /**
+         * Synchronous session read for components that cannot collect the
+         * DataStore flow (the BLE foreground service must read it synchronously).
+         * [save] mirrors every session into this preference file for the widgets.
+         */
+        fun peekCachedSession(context: Context): SessionData? {
+            val json = context.getSharedPreferences(WIDGET_PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(WIDGET_SESSION_KEY, null) ?: return null
+            return try {
+                Json.decodeFromString<SessionData>(json)
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 
     private val sessionKey = stringPreferencesKey("session_json")

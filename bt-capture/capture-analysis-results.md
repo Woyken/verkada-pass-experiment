@@ -54,18 +54,19 @@ handle: 0x0041               ← Different from watch (0x0040)
 disconnect_reason: 0x08      ← CONNECTION_TIMEOUT
 ```
 
-### Why the Door Still Unlocked
+### Why the Door Still Unlocked (inference, not trace)
 
-The GATT connection **timed out** (0x08) yet the door **turned green**. This confirms:
+The GATT connection **timed out** (0x08) yet the door **turned green**. The
+capture itself contains no HTTP request/response, so the transport is inferred:
 
-1. The app detected the iBeacon proximity (beacon RSSI met threshold)
-2. The app triggered **HTTP `POST /unlock` with `unlockMethod: "nearby"`** 
-3. The server granted the unlock based on the beacon detection report
-4. The reader's GATT connection attempt was either:
-   - A separate parallel path that wasn't needed because HTTP succeeded first
-   - An attempt that timed out because the phone's BLE stack was still recovering from the restart
+- The app may have detected the iBeacon and called HTTP `POST /unlock`
+  (`unlockMethod: "nearby"`), or a user may have tapped a door button.
+- The reader's GATT attempt did not complete in the captured window; that part
+  is observed. The HTTP attribution is **not** present in btsnoop.
 
-**This is the strongest live evidence that `nearby` HTTP unlock works independently of BLE GATT.**
+**This is consistent with `nearby` HTTP unlock independent of BLE GATT, but it
+does not prove it.** The later hands-free GATT test (2026-12-14, reader
+`14:13:0B:C0:3F:50`, commit `41bdf02`) is the live-confirmed GATT path.
 
 ### What Was NOT Observed in btsnoop
 
@@ -122,10 +123,14 @@ B5                                # TX Power (-75 signed)
 
 ### For the Widget App (Primary Goal)
 
-**The HTTP `nearby` path is confirmed sufficient.** The live capture proves:
-- The official app uses HTTP unlock triggered by beacon detection
-- No successful BLE GATT exchange is needed for the door to open
-- Widget implementation: detect beacon → call `POST /unlock` with `unlockMethod: "nearby"`
+The HTTP `nearby` path is **consistent with** the observed door open, but the
+capture does not contain the HTTP request:
+
+- The app may have used HTTP unlock triggered by beacon detection, or a manual
+  button tap; the capture cannot distinguish them.
+- No successful BLE GATT exchange is present in this capture either.
+- The later hands-free GATT implementation is live-confirmed separately
+  (`verkada-pass-handsfree-ble.md`).
 
 ### For BLE GATT Documentation (Academic)
 

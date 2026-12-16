@@ -34,7 +34,7 @@ jobs:
         working-directory: verkada-pass-app
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon -PversionCode=$GITHUB_RUN_NUMBER
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon -PversionCode=$GITHUB_RUN_NUMBER
 
       - name: Create release with APK
         if: github.event_name != 'pull_request'

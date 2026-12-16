@@ -7,13 +7,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.woyken.verkadapass.data.DoorItem
+import com.woyken.verkadapass.data.buildBuildingSections
 import com.woyken.verkadapass.widget.DoorTileService
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -21,6 +24,8 @@ import com.woyken.verkadapass.widget.DoorTileService
 fun TileSettingsScreen(
     doors: List<DoorItem>,
     onBack: () -> Unit,
+    favoriteDoorIds: Set<String> = emptySet(),
+    nearbyGroups: List<List<String>> = emptyList(),
 ) {
     val context = LocalContext.current
 
@@ -81,6 +86,8 @@ fun TileSettingsScreen(
         DoorPickerDialog(
             slot = showPickerForSlot,
             doors = doors,
+            favoriteDoorIds = favoriteDoorIds,
+            nearbyGroups = nearbyGroups,
             onDoorSelected = { door ->
                 DoorTileService.saveDoorForTile(context, showPickerForSlot, door.accessPointId, door.name)
                 assignments[showPickerForSlot] = door.name
@@ -136,9 +143,14 @@ private fun TileSlotCard(
 private fun DoorPickerDialog(
     slot: Int,
     doors: List<DoorItem>,
+    favoriteDoorIds: Set<String>,
+    nearbyGroups: List<List<String>>,
     onDoorSelected: (DoorItem) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val sections = remember(doors, favoriteDoorIds, nearbyGroups) {
+        buildBuildingSections(doors, favoriteDoorIds, nearbyGroups)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Assign door to Tile $slot") },
@@ -147,22 +159,52 @@ private fun DoorPickerDialog(
                 Text("No doors available. Open the main screen first to load doors.")
             } else {
                 LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                    items(doors) { door ->
-                        TextButton(
-                            onClick = { onDoorSelected(door) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.Start,
-                            ) {
-                                Text(door.name, style = MaterialTheme.typography.bodyLarge)
-                                if (door.location.isNotBlank()) {
-                                    Text(
-                                        door.location,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                    sections.forEach { building ->
+                        item(key = "building:${building.buildingId}") {
+                            Text(
+                                text = building.buildingName,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                            )
+                        }
+                        building.floors.forEach { floor ->
+                            item(key = "floor:${building.buildingId}:${floor.floorId}") {
+                                Text(
+                                    text = floor.floorName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            items(floor.doors, key = { it.accessPointId }) { door ->
+                                TextButton(
+                                    onClick = { onDoorSelected(door) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalAlignment = Alignment.Start,
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (door.accessPointId in favoriteDoorIds) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Star,
+                                                    contentDescription = "Favorite",
+                                                    tint = Color(0xFFFFC107),
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                            }
+                                            Text(door.name, style = MaterialTheme.typography.bodyLarge)
+                                        }
+                                        if (door.location.isNotBlank()) {
+                                            Text(
+                                                door.location,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

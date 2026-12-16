@@ -18,8 +18,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.woyken.verkadapass.data.DoorItem
+import com.woyken.verkadapass.data.NearbyStore
 import com.woyken.verkadapass.data.SessionData
 import com.woyken.verkadapass.data.VerkadaApi
+import com.woyken.verkadapass.data.buildBuildingSections
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
@@ -79,6 +81,12 @@ private fun WidgetConfigScreen(onDoorSelected: (DoorItem) -> Unit) {
         context.getSharedPreferences("door_favorites", android.content.Context.MODE_PRIVATE)
             .getStringSet("door_ids", emptySet())?.toSet() ?: emptySet()
     }
+    val nearbyGroups = remember {
+        NearbyStore(context).load().groups.map { it.doorIds }
+    }
+    val sections = remember(doors, favoriteDoorIds, nearbyGroups) {
+        buildBuildingSections(doors, favoriteDoorIds, nearbyGroups)
+    }
 
     LaunchedEffect(Unit) {
         scope.launch {
@@ -129,35 +137,54 @@ private fun WidgetConfigScreen(onDoorSelected: (DoorItem) -> Unit) {
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(doors.sortedByDescending { it.accessPointId in favoriteDoorIds }) { door ->
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onDoorSelected(door) },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (door.accessPointId in favoriteDoorIds) {
-                                        Icon(
-                                            imageVector = Icons.Default.Star,
-                                            contentDescription = "Favorite",
-                                            tint = Color(0xFFFFC107),
-                                        )
-                                        Spacer(Modifier.width(12.dp))
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = door.name,
-                                            style = MaterialTheme.typography.titleMedium,
-                                        )
-                                        if (door.location.isNotBlank()) {
-                                            Text(
-                                                text = door.location,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                        sections.forEach { building ->
+                            item(key = "building:${building.buildingId}") {
+                                Text(
+                                    text = building.buildingName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                                )
+                            }
+                            building.floors.forEach { floor ->
+                                item(key = "floor:${building.buildingId}:${floor.floorId}") {
+                                    Text(
+                                        text = floor.floorName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                items(floor.doors, key = { it.accessPointId }) { door ->
+                                    Card(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onDoorSelected(door) },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (door.accessPointId in favoriteDoorIds) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Star,
+                                                    contentDescription = "Favorite",
+                                                    tint = Color(0xFFFFC107),
+                                                )
+                                                Spacer(Modifier.width(12.dp))
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = door.name,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                )
+                                                if (door.location.isNotBlank()) {
+                                                    Text(
+                                                        text = door.location,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
